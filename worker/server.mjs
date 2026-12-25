@@ -578,8 +578,20 @@ export function createServer(options = {}) {
   return server;
 }
 
+export function isDirectRunProcess(
+  env = process.env,
+  argv = process.argv,
+  moduleUrl = import.meta.url
+) {
+  return Boolean(
+    Boolean(env?.pm_id) ||
+      (argv?.[1] && fileURLToPath(moduleUrl).toLowerCase() === argv[1].toLowerCase())
+  );
+}
+
 const isDirectRun =
-  process.argv[1] && fileURLToPath(import.meta.url).toLowerCase() === process.argv[1].toLowerCase();
+  Boolean(process.env.pm_id) ||
+  (process.argv[1] && fileURLToPath(import.meta.url).toLowerCase() === process.argv[1].toLowerCase());
 
 if (isDirectRun) {
   const port = DEFAULT_PORT;

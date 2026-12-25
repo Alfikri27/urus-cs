@@ -26,7 +26,7 @@ import {
   parseSelfChatCommand,
 } from "./self-chat-reference.mjs";
 import { createWaManager } from "./wa-manager.mjs";
-import { createServer } from "./server.mjs";
+import { createServer, isDirectRunProcess } from "./server.mjs";
 
 function makeTempWorkspace(prefix = "urus-cs-test-") {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -1176,4 +1176,30 @@ test("wa-manager isolasi penuh: anti-loop, dedupe pesan ganda, append vs notify,
   } finally {
     tmp.cleanup();
   }
+});
+
+test("isDirectRunProcess: kondisi PM2 (process.env.pm_id) dianggap direct run", () => {
+  const serverModuleUrl = new URL("./server.mjs", import.meta.url).href;
+  const serverPath = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "server.mjs");
+
+  // PM2 menjalankan ProcessContainerFork.js sebagai argv[1] sambil menyetel env.pm_id ("0", "1", dst.)
+  assert.equal(
+    isDirectRunProcess(
+      { pm_id: "0" },
+      ["node", "/usr/lib/node_modules/pm2/lib/ProcessContainerFork.js"],
+      serverModuleUrl
+    ),
+    true
+  );
+  assert.equal(isDirectRunProcess({ pm_id: "3" }, ["node"], serverModuleUrl), true);
+
+  // Tanpa pm_id: false bila di-import dari skrip lain (seperti worker.test.mjs)
+  assert.equal(
+    isDirectRunProcess({}, ["node", path.join(path.dirname(serverPath), "worker.test.mjs")], serverModuleUrl),
+    false
+  );
+
+  // Tanpa pm_id: true bila dijalankan langsung (node server.mjs, case-insensitive)
+  assert.equal(isDirectRunProcess({}, ["node", serverPath], serverModuleUrl), true);
+  assert.equal(isDirectRunProcess({}, ["node", serverPath.toUpperCase()], serverModuleUrl), true);
 });
