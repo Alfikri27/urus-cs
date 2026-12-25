@@ -30,3 +30,9 @@ Lokasi Proyek: `C:\kerja\urus-cs\`
   - `app/src/app/layout.tsx`, `globals.css`, `page.tsx`
   - `app/src/lib/types.ts`, `cs-utils.ts`, `demo-data.ts`, `api.ts`, `cs-utils.test.ts`
   - `app/src/components/ConfirmModal.tsx`, `OverviewSection.tsx`, `AccountsSection.tsx`, `ProductsSection.tsx`, `TicketsLogsSection.tsx`, `SettingsSection.tsx`, `UrusCsApp.tsx`
+
+- 25 Des 2026 ~10.28 WIB - Deploy produksi & verifikasi live:
+  - Worker aktif di CPU Box port 3892 (/health ok: true, hasGeminiKey: true, totalProducts: 3, totalFaqs: 37; uji /api/simulate Lapis 1 0-kredit & Lapis 2 gemini-3.5-flash-lite sukses).
+  - Repo GitHub baru dibuat & push ke main: https://github.com/Alfikri27/urus-cs (commit b0d1ead, 0 secret/env/session).
+  - Deploy live Vercel tim sidiq-grup: https://urus-cs.vercel.app (HTTP 200).
+  - Uji Playwright live 360px/390px/1280px di 5 tab: 0 console error, 0 overflow, ConfirmModal terverifikasi, PWA manifest & ikon 200.
