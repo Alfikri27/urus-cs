@@ -2,10 +2,12 @@
 
 import React, { useState } from "react";
 import {
+  ArrowRight,
   BookOpen,
   Bot,
   CheckCircle2,
   Clock,
+  FlaskConical,
   Layers,
   MessageSquareQuote,
   Send,
@@ -14,42 +16,57 @@ import {
   Zap,
 } from "lucide-react";
 import type {
+  CorrectionRule,
   CsSettings,
   EscalationTicket,
   ProductProfile,
   SimulationResult,
+  SubscriptionInfo,
   WaAccount,
 } from "@/lib/types";
+import SubscriptionMeter from "./SubscriptionMeter";
 
 interface OverviewSectionProps {
+  subscription: SubscriptionInfo;
   accounts: WaAccount[];
   products: ProductProfile[];
+  corrections: CorrectionRule[];
   tickets: EscalationTicket[];
   settings: CsSettings;
   workerOnline: boolean;
   hasGeminiKey: boolean;
-  onSimulate: (productId: string, message: string) => Promise<SimulationResult>;
+  onSimulate: (
+    productId: string,
+    message: string,
+    strictProduct?: boolean
+  ) => Promise<SimulationResult>;
   onNavigateTickets: () => void;
+  onNavigateSimulator: () => void;
 }
 
 export default function OverviewSection({
+  subscription,
   accounts,
   products,
+  corrections,
   tickets,
   settings,
   workerOnline,
   hasGeminiKey,
   onSimulate,
   onNavigateTickets,
+  onNavigateSimulator,
 }: OverviewSectionProps) {
-  const [selectedProductId, setSelectedProductId] = useState<string>(products[0]?.id || "");
+  const [selectedProductId, setSelectedProductId] = useState<string>("auto");
   const [simMessage, setSimMessage] = useState("");
   const [simLoading, setSimLoading] = useState(false);
   const [simResult, setSimResult] = useState<SimulationResult | null>(null);
   const [simError, setSimError] = useState("");
 
   const activeProductId =
-    products.some((p) => p.id === selectedProductId) ? selectedProductId : products[0]?.id || "";
+    selectedProductId === "auto" || products.some((p) => p.id === selectedProductId)
+      ? selectedProductId
+      : "auto";
 
   const connectedWa = accounts.filter((a) => a.status === "connected").length;
   const totalFaqs = products.reduce((sum, p) => sum + p.autoReplies.length, 0);
@@ -58,17 +75,21 @@ export default function OverviewSection({
   const samplePrompts = [
     "Kak, berapa harga dan apakah ada biaya bulanan?",
     "Kenapa tombol absen pulang saya terkunci?",
-    "Di mana lokasi Sabak Sentral Land dan bisa survei?",
+    "Apakah aplikasi bisa dipakai tim lapangan dengan HP Android biasa?",
     "Apakah ada diskon khusus pembelian grosir bulan depan?",
   ];
 
   async function handleRunSimulation(e: React.FormEvent) {
     e.preventDefault();
-    if (!activeProductId || !simMessage.trim()) return;
+    if (!simMessage.trim()) return;
     setSimError("");
     setSimLoading(true);
     try {
-      const res = await onSimulate(activeProductId, simMessage.trim());
+      const res = await onSimulate(
+        activeProductId,
+        simMessage.trim(),
+        activeProductId !== "auto"
+      );
       setSimResult(res);
     } catch (err) {
       setSimError(err instanceof Error ? err.message : "Gagal menjalankan simulasi.");
@@ -79,6 +100,41 @@ export default function OverviewSection({
 
   return (
     <div className="space-y-6">
+      {/* Subscription & Quota Meter */}
+      <SubscriptionMeter
+        subscription={subscription}
+        accountCount={accounts.length}
+        productCount={products.length}
+      />
+
+      {/* Quick Shortcut Banner to 2-Mode Simulator */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-sand-300/70 bg-cream-100/80 px-4 py-3.5 sm:px-5">
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-cocoa-600 text-white">
+            <FlaskConical className="h-5 w-5" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-cocoa-900">
+              Simulator Interaktif 2 Mode (Pelanggan &amp; WA Pemilik)
+            </p>
+            <p className="text-xs text-cocoa-600">
+              Uji perintah <code className="font-mono">#kata</code>,{" "}
+              <code className="font-mono">#info</code>,{" "}
+              <code className="font-mono">#koreksi</code>,{" "}
+              <code className="font-mono">#daftar</code>, dan alur Hybrid 2 Lapis secara real-time.
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onNavigateSimulator}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-cocoa-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-cocoa-800"
+        >
+          Buka Simulator
+          <ArrowRight className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
       {/* KPI Cards */}
       <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
         <div className="rounded-2xl border border-cream-200 bg-white p-4 shadow-2xs">
@@ -90,31 +146,42 @@ export default function OverviewSection({
           </div>
           <p className="mt-3 text-2xl font-bold text-cocoa-900">
             {connectedWa}
-            <span className="ml-1 text-sm font-normal text-cocoa-600">/ {accounts.length}</span>
+            <span className="ml-1 text-sm font-normal text-cocoa-600">
+              / {subscription.maxWaAccounts}
+            </span>
           </p>
-          <p className="mt-1 text-xs text-cocoa-600">Multi-nomor terkelola</p>
+          <p className="mt-1 text-xs text-cocoa-600">
+            Terdaftar: {accounts.length}/{subscription.maxWaAccounts} nomor WA
+          </p>
         </div>
 
         <div className="rounded-2xl border border-cream-200 bg-white p-4 shadow-2xs">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-cocoa-600">Skrip Produk</span>
+            <span className="text-xs font-medium text-cocoa-600">Brand Fokus</span>
             <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-cream-100 text-caramel-600">
               <BookOpen className="h-4 w-4" />
             </span>
           </div>
-          <p className="mt-3 text-2xl font-bold text-cocoa-900">{products.length}</p>
-          <p className="mt-1 text-xs text-cocoa-600">Konteks terisolasi per produk</p>
+          <p className="mt-3 text-2xl font-bold text-cocoa-900">
+            {products.length}
+            <span className="ml-1 text-sm font-normal text-cocoa-600">
+              / {subscription.maxProducts}
+            </span>
+          </p>
+          <p className="mt-1 text-xs text-cocoa-600">
+            {corrections.length} aturan koreksi owner
+          </p>
         </div>
 
         <div className="rounded-2xl border border-cream-200 bg-white p-4 shadow-2xs">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-cocoa-600">FAQ Tersimpan</span>
+            <span className="text-xs font-medium text-cocoa-600">Kata Kunci &amp; FAQ</span>
             <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-cream-100 text-caramel-500">
               <MessageSquareQuote className="h-4 w-4" />
             </span>
           </div>
           <p className="mt-3 text-2xl font-bold text-cocoa-900">{totalFaqs}</p>
-          <p className="mt-1 text-xs text-cocoa-600">Template lokal 0 kredit AI</p>
+          <p className="mt-1 text-xs text-cocoa-600">Lapis 1 instan · biaya Rp 0</p>
         </div>
 
         <button
@@ -174,6 +241,9 @@ export default function OverviewSection({
                 onChange={(e) => setSelectedProductId(e.target.value)}
                 className="w-full rounded-xl border border-cream-200 bg-cream-50 px-3.5 py-2.5 text-sm text-cocoa-900 outline-none transition focus:border-caramel-500 focus:bg-white"
               >
+                <option value="auto">
+                  Otomatis (Cocokkan semua {Math.min(products.length, subscription.maxProducts)} brand aktif)
+                </option>
                 {products.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name} ({p.autoReplies.length} FAQ)
@@ -235,7 +305,12 @@ export default function OverviewSection({
                 <span className="text-xs font-semibold uppercase tracking-wide text-cocoa-600">
                   Hasil Balasan CS
                 </span>
-                <SourceBadge source={simResult.source} model={simResult.model} />
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <SourceBadge replyType={simResult.replyType} model={simResult.model} />
+                  <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-medium text-cocoa-700 ring-1 ring-cream-200">
+                    {simResult.responseTimeMs} ms
+                  </span>
+                </div>
               </div>
 
               <p className="mt-3 whitespace-pre-wrap text-sm leading-relaxed text-cocoa-900">
@@ -343,27 +418,33 @@ export default function OverviewSection({
   );
 }
 
-function SourceBadge({ source, model }: { source: SimulationResult["source"]; model?: string }) {
-  if (source === "template_local") {
+function SourceBadge({
+  replyType,
+  model,
+}: {
+  replyType: SimulationResult["replyType"];
+  model?: string;
+}) {
+  if (replyType === "keyword") {
     return (
       <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-800">
         <Zap className="h-3 w-3" />
-        Template 0 Kredit
+        Lapis 1 · Kata Kunci (Rp 0)
       </span>
     );
   }
-  if (source === "gemini_ai") {
+  if (replyType === "gemini") {
     return (
       <span className="inline-flex items-center gap-1 rounded-full bg-cream-200 px-2.5 py-1 text-xs font-semibold text-cocoa-800">
         <Sparkles className="h-3 w-3 text-caramel-600" />
-        AI Gemini {model ? `· ${model}` : ""}
+        Lapis 2 · API Gemini {model ? `· ${model}` : ""}
       </span>
     );
   }
   return (
     <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-800">
       <Clock className="h-3 w-3" />
-      Eskalasi Owner
+      Fallback
     </span>
   );
 }

@@ -12,6 +12,7 @@ import {
   handleOwnerMessage,
   processCustomerMessage,
 } from "./ai-engine.mjs";
+import { executeOwnerCommand } from "./owner-commands.mjs";
 import { createWaManager } from "./wa-manager.mjs";
 
 const DEFAULT_PORT = Number(process.env.PORT || 3892);
@@ -108,11 +109,14 @@ export function createServer(options = {}) {
           hasGeminiKey: summary.hasGeminiKey,
           aiModel: summary.aiModel,
           aiEnabled: summary.aiEnabled,
+          autoReplyPaused: summary.autoReplyPaused,
           connectedAccounts: summary.connectedAccounts,
           totalAccounts: summary.totalAccounts,
           totalProducts: summary.totalProducts,
+          totalCorrections: summary.totalCorrections,
           totalFaqs: summary.totalFaqs,
           pendingTickets: summary.pendingTickets,
+          subscription: summary.subscription,
         });
       }
 
@@ -120,6 +124,106 @@ export function createServer(options = {}) {
         return sendJson(res, 200, {
           ok: true,
           summary: store.getSummary(checkHasKey()),
+        });
+      }
+
+      // Subscription & Plan Limits
+      if (method === "GET" && pathname === "/api/subscription") {
+        return sendJson(res, 200, {
+          ok: true,
+          subscription: store.getSubscription(),
+        });
+      }
+
+      if (method === "PATCH" && pathname === "/api/subscription") {
+        const body = await readJsonBody(req);
+        const subscription = store.updateSubscription(body);
+        return sendJson(res, 200, {
+          ok: true,
+          subscription,
+        });
+      }
+
+      // Correction Rules (Owner Highest Priority Rules for Gemini)
+      if (method === "GET" && pathname === "/api/corrections") {
+        return sendJson(res, 200, {
+          ok: true,
+          corrections: store.listCorrections(),
+        });
+      }
+
+      if (method === "POST" && pathname === "/api/corrections") {
+        const body = await readJsonBody(req);
+        const correction = store.addCorrection(body);
+        return sendJson(res, 201, {
+          ok: true,
+          correction,
+        });
+      }
+
+      const correctionMatch = pathname.match(/^\/api\/corrections\/([^/]+)$/);
+      if (correctionMatch) {
+        const id = decodeURIComponent(correctionMatch[1]);
+        if (method === "PATCH") {
+          const body = await readJsonBody(req);
+          const correction = store.updateCorrection(id, body);
+          if (!correction) {
+            return sendJson(res, 404, { ok: false, error: "Aturan koreksi tidak ditemukan." });
+          }
+          return sendJson(res, 200, { ok: true, correction });
+        }
+        if (method === "DELETE") {
+          const deleted = store.deleteCorrection(id);
+          if (!deleted) {
+            return sendJson(res, 404, { ok: false, error: "Aturan koreksi tidak ditemukan." });
+          }
+          return sendJson(res, 200, { ok: true });
+        }
+      }
+
+      // Owner WA Command Executor (Real store mutation + snapshot return)
+      if (method === "POST" && pathname === "/api/owner-command") {
+        const body = await readJsonBody(req);
+        const commandText = String(body.command ?? body.text ?? "").trim();
+        if (!commandText) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: "Perintah owner wajib diisi (contoh: #daftar atau #bantuan).",
+          });
+        }
+
+        const cmdResult = executeOwnerCommand({
+          store,
+          text: commandText,
+          quotedText: String(body.quotedText || ""),
+          productId: String(body.productId || ""),
+        });
+
+        if (cmdResult.handled) {
+          store.addLog({
+            accountId: "simulator-owner",
+            productId: String(body.productId || store.listProducts()[0]?.id || ""),
+            customerName: body.fromMe ? "Pemilik (Note-to-Self)" : "Pemilik WA",
+            customerMessage: commandText,
+            replyMessage: cmdResult.reply || "(Perintah owner diproses)",
+            source: "owner_command",
+            replyType: "owner_command",
+            reason: `Perintah WA Pemilik (#${cmdResult.commandType})`,
+          });
+        }
+
+        return sendJson(res, 200, {
+          ok: cmdResult.ok,
+          handled: cmdResult.handled,
+          commandType: cmdResult.commandType,
+          reply: cmdResult.reply,
+          state: {
+            subscription: store.getSubscription(),
+            settings: store.getSettings(),
+            accounts: store.listAccounts(),
+            products: store.listProducts(),
+            corrections: store.listCorrections(),
+          },
         });
       }
 
@@ -333,12 +437,12 @@ export function createServer(options = {}) {
           return sendJson(res, 200, { ok: true, simulation: ownerResult });
         }
 
-        const productId = body.productId || store.listProducts()[0]?.id;
+        const productId = body.productId || "auto";
         const message = String(body.message || "").trim();
-        if (!productId || !message) {
+        if (!message) {
           return sendJson(res, 400, {
             ok: false,
-            error: "productId dan message wajib diisi.",
+            error: "message wajib diisi.",
           });
         }
 
@@ -346,6 +450,7 @@ export function createServer(options = {}) {
           store,
           accountId: body.accountId || "simulator",
           productId,
+          strictProduct: Boolean(body.strictProduct),
           customerJid: "simulasi@s.whatsapp.net",
           customerName: String(body.customerName || "Simulasi Pelanggan"),
           customerMessage: message,

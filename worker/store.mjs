@@ -7,8 +7,28 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_STORE_PATH = path.resolve(__dirname, "data", "store.json");
 const MCP_WA_ROOT = "C:\\kerja\\mcp-whatsapp";
 
+export function getCurrentQuotaPeriod(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  return `${year}-${month}`;
+}
+
+export const DEFAULT_SUBSCRIPTION = {
+  tenantId: "tenant-utama",
+  planName: "Paket Komersial UMKM",
+  licenseStatus: "active",
+  licenseKey: "URUSCS-UMKM-2026",
+  maxWaAccounts: 1,
+  maxProducts: 2,
+  monthlyAiQuota: 3000,
+  monthlyAiUsed: 0,
+  quotaPeriod: getCurrentQuotaPeriod(),
+};
+
 export const DEFAULT_SETTINGS = {
   ownerWaNumber: "",
+  allowNoteToSelfCommands: true,
+  autoReplyPaused: false,
   aiEnabled: true,
   aiModel: "gemini-3.5-flash-lite",
   waitingMessage: "Sebentar ya kak, saya konfirmasi dulu ke tim kami ya.",
@@ -292,26 +312,14 @@ export function buildInitialSeed(options = {}) {
       autoReplies: absensiSidiqFaqs,
       updatedAt: ts,
     },
-    buildSabakSentralProduct(ts),
   ];
 
   const accounts = [
     {
       id: "wa-urus-absenku",
-      name: "CS Urus Absenku",
+      name: "CS Utama UMKM",
       phone: "",
       productId: "urus-absenku",
-      status: "disconnected",
-      qrDataUrl: null,
-      autoReplyEnabled: true,
-      lastActiveAt: null,
-      lastError: null,
-    },
-    {
-      id: "wa-absensi-sidiq",
-      name: "Support Absensi Sidiq",
-      phone: "",
-      productId: "absensi-sidiq",
       status: "disconnected",
       qrDataUrl: null,
       autoReplyEnabled: true,
@@ -321,8 +329,13 @@ export function buildInitialSeed(options = {}) {
   ];
 
   return {
+    subscription: {
+      ...DEFAULT_SUBSCRIPTION,
+      quotaPeriod: getCurrentQuotaPeriod(),
+    },
     accounts,
     products,
+    corrections: [],
     settings: { ...DEFAULT_SETTINGS },
     tickets: [],
     logs: [],
@@ -350,11 +363,41 @@ export function createStore(options = {}) {
     return seeded;
   }
 
+  function normalizeSubscription(rawSub) {
+    const currentPeriod = getCurrentQuotaPeriod();
+    const merged = {
+      ...DEFAULT_SUBSCRIPTION,
+      quotaPeriod: currentPeriod,
+      ...(rawSub && typeof rawSub === "object" ? rawSub : {}),
+    };
+    const validStatus = ["active", "paused", "expired"].includes(merged.licenseStatus)
+      ? merged.licenseStatus
+      : "active";
+    const quotaPeriod =
+      typeof merged.quotaPeriod === "string" && /^\d{4}-\d{2}$/.test(merged.quotaPeriod)
+        ? merged.quotaPeriod
+        : currentPeriod;
+    const isNewMonth = quotaPeriod !== currentPeriod;
+    return {
+      tenantId: String(merged.tenantId || "tenant-utama").trim() || "tenant-utama",
+      planName: String(merged.planName || DEFAULT_SUBSCRIPTION.planName).trim() || DEFAULT_SUBSCRIPTION.planName,
+      licenseStatus: validStatus,
+      licenseKey: String(merged.licenseKey || DEFAULT_SUBSCRIPTION.licenseKey).trim() || DEFAULT_SUBSCRIPTION.licenseKey,
+      maxWaAccounts: Math.max(1, Number(merged.maxWaAccounts) || 1),
+      maxProducts: Math.max(1, Number(merged.maxProducts) || 2),
+      monthlyAiQuota: Math.max(0, Number(merged.monthlyAiQuota ?? 3000)),
+      monthlyAiUsed: isNewMonth ? 0 : Math.max(0, Number(merged.monthlyAiUsed) || 0),
+      quotaPeriod: isNewMonth ? currentPeriod : quotaPeriod,
+    };
+  }
+
   function normalizeStore(raw) {
     const data = raw && typeof raw === "object" ? raw : {};
     return {
+      subscription: normalizeSubscription(data.subscription),
       accounts: Array.isArray(data.accounts) ? data.accounts : [],
       products: Array.isArray(data.products) ? data.products : [],
+      corrections: Array.isArray(data.corrections) ? data.corrections : [],
       settings: {
         ...DEFAULT_SETTINGS,
         ...(data.settings && typeof data.settings === "object" ? data.settings : {}),
@@ -381,7 +424,84 @@ export function createStore(options = {}) {
     return state;
   }
 
+  function ensureQuotaPeriodCurrent(nowDate = new Date()) {
+    const currentPeriod = getCurrentQuotaPeriod(nowDate);
+    if (state.subscription.quotaPeriod !== currentPeriod) {
+      state.subscription.quotaPeriod = currentPeriod;
+      state.subscription.monthlyAiUsed = 0;
+      save();
+    }
+    return state.subscription;
+  }
+
+  function getSubscription(nowDate) {
+    ensureQuotaPeriodCurrent(nowDate);
+    return { ...state.subscription };
+  }
+
+  function updateSubscription(patch = {}) {
+    if (patch.tenantId !== undefined) {
+      const cleaned = String(patch.tenantId).trim().replace(/[^a-zA-Z0-9_-]+/g, "-");
+      if (cleaned) state.subscription.tenantId = cleaned;
+    }
+    if (patch.planName !== undefined) {
+      const name = String(patch.planName).trim();
+      if (name) state.subscription.planName = name;
+    }
+    if (patch.licenseStatus !== undefined) {
+      if (!["active", "paused", "expired"].includes(patch.licenseStatus)) {
+        throw new Error("Status lisensi harus active, paused, atau expired.");
+      }
+      state.subscription.licenseStatus = patch.licenseStatus;
+    }
+    if (patch.licenseKey !== undefined) {
+      const key = String(patch.licenseKey).trim();
+      if (key) state.subscription.licenseKey = key;
+    }
+    if (patch.maxWaAccounts !== undefined) {
+      const val = Number(patch.maxWaAccounts);
+      if (!Number.isFinite(val) || val < 1) {
+        throw new Error("Batas maksimal nomor WA minimal 1.");
+      }
+      state.subscription.maxWaAccounts = Math.floor(val);
+    }
+    if (patch.maxProducts !== undefined) {
+      const val = Number(patch.maxProducts);
+      if (!Number.isFinite(val) || val < 1) {
+        throw new Error("Batas maksimal produk/brand minimal 1.");
+      }
+      state.subscription.maxProducts = Math.floor(val);
+    }
+    if (patch.monthlyAiQuota !== undefined) {
+      const val = Number(patch.monthlyAiQuota);
+      if (!Number.isFinite(val) || val < 0) {
+        throw new Error("Kuota AI bulanan tidak valid.");
+      }
+      state.subscription.monthlyAiQuota = Math.floor(val);
+    }
+    if (patch.monthlyAiUsed !== undefined) {
+      const val = Number(patch.monthlyAiUsed);
+      if (!Number.isFinite(val) || val < 0) {
+        throw new Error("Pemakaian AI bulanan tidak valid.");
+      }
+      state.subscription.monthlyAiUsed = Math.floor(val);
+    }
+    if (patch.quotaPeriod !== undefined && /^\d{4}-\d{2}$/.test(String(patch.quotaPeriod))) {
+      state.subscription.quotaPeriod = String(patch.quotaPeriod);
+    }
+    save();
+    return { ...state.subscription };
+  }
+
+  function incrementAiUsage(amount = 1, nowDate = new Date()) {
+    ensureQuotaPeriodCurrent(nowDate);
+    state.subscription.monthlyAiUsed += Math.max(0, Number(amount) || 0);
+    save();
+    return { ...state.subscription };
+  }
+
   function getSummary(hasGeminiKeyFlag = false) {
+    ensureQuotaPeriodCurrent();
     const totalFaqs = state.products.reduce(
       (sum, p) => sum + (Array.isArray(p.autoReplies) ? p.autoReplies.length : 0),
       0
@@ -399,9 +519,11 @@ export function createStore(options = {}) {
     const templateHits = state.logs.filter((l) => l.source === "template_local").length;
     const aiHits = state.logs.filter((l) => l.source === "gemini_ai").length;
     return {
+      subscription: { ...state.subscription },
       connectedAccounts,
       totalAccounts: state.accounts.length,
       totalProducts: state.products.length,
+      totalCorrections: state.corrections.length,
       totalFaqs,
       learnedFaqs,
       pendingTickets,
@@ -411,6 +533,7 @@ export function createStore(options = {}) {
       aiHits,
       aiEnabled: Boolean(state.settings.aiEnabled),
       aiModel: state.settings.aiModel,
+      autoReplyPaused: Boolean(state.settings.autoReplyPaused),
       hasGeminiKey: Boolean(hasGeminiKeyFlag),
       ownerWaNumberConfigured: Boolean(state.settings.ownerWaNumber),
     };
@@ -426,6 +549,14 @@ export function createStore(options = {}) {
   }
 
   function createAccount(input = {}) {
+    const maxWa = Number(state.subscription.maxWaAccounts) || 1;
+    if (state.accounts.length >= maxWa) {
+      throw new Error(
+        maxWa === 1
+          ? "Batas paket tercapai: 1 akun langganan maksimal 1 nomor WhatsApp."
+          : `Batas paket tercapai: 1 akun langganan maksimal ${maxWa} nomor WhatsApp.`
+      );
+    }
     const name = String(input.name || "").trim();
     if (!name) throw new Error("Nama akun WA wajib diisi.");
     const defaultProductId = state.products[0]?.id || "";
@@ -495,6 +626,14 @@ export function createStore(options = {}) {
   }
 
   function createProduct(input = {}) {
+    const maxProd = Number(state.subscription.maxProducts) || 2;
+    if (state.products.length >= maxProd) {
+      throw new Error(
+        maxProd === 2
+          ? "Batas paket tercapai: maksimal 2 produk/brand fokus per langganan."
+          : `Batas paket tercapai: maksimal ${maxProd} produk/brand fokus per langganan.`
+      );
+    }
     const name = String(input.name || "").trim();
     if (!name) throw new Error("Nama produk wajib diisi.");
     let id = input.id ? slugify(input.id) : slugify(name);
@@ -616,14 +755,92 @@ export function createStore(options = {}) {
     return true;
   }
 
+  // Correction Rules CRUD (Highest priority for Gemini AI)
+  function listCorrections() {
+    return state.corrections;
+  }
+
+  function getCorrection(id) {
+    return state.corrections.find((c) => c.id === id) || null;
+  }
+
+  function addCorrection(input = {}) {
+    const rule = String(input.rule || "").trim();
+    if (!rule) throw new Error("Isi aturan koreksi wajib diisi.");
+    const ts = nowIso();
+    const item = {
+      id: input.id ? slugify(input.id, "cor") : makeId("cor"),
+      rule,
+      quotedContext: String(input.quotedContext || "").trim(),
+      source: input.source === "owner_wa" ? "owner_wa" : "manual",
+      ...(input.productId ? { productId: String(input.productId) } : {}),
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    state.corrections.unshift(item);
+    if (state.corrections.length > 200) state.corrections.length = 200;
+    save();
+    return item;
+  }
+
+  function updateCorrection(id, patch = {}) {
+    const item = getCorrection(id);
+    if (!item) return null;
+    if (patch.rule !== undefined) {
+      const rule = String(patch.rule).trim();
+      if (rule) item.rule = rule;
+    }
+    if (patch.quotedContext !== undefined) {
+      item.quotedContext = String(patch.quotedContext).trim();
+    }
+    if (patch.productId !== undefined) {
+      if (patch.productId) item.productId = String(patch.productId);
+      else delete item.productId;
+    }
+    if (patch.source === "owner_wa" || patch.source === "manual") {
+      item.source = patch.source;
+    }
+    item.updatedAt = nowIso();
+    save();
+    return item;
+  }
+
+  function deleteCorrection(id) {
+    const idx = state.corrections.findIndex((c) => c.id === id);
+    if (idx === -1) return false;
+    state.corrections.splice(idx, 1);
+    save();
+    return true;
+  }
+
   // Settings
   function getSettings() {
     return { ...state.settings };
   }
 
+  function normalizePhoneDigits(raw) {
+    let digits = String(raw || "").replace(/[^\d]/g, "");
+    if (digits.startsWith("0")) {
+      digits = `62${digits.slice(1)}`;
+    }
+    return digits;
+  }
+
   function updateSettings(patch = {}) {
-    if (patch.ownerWaNumber !== undefined) {
-      state.settings.ownerWaNumber = String(patch.ownerWaNumber).replace(/[^\d]/g, "");
+    const incomingOwnerPhone =
+      patch.ownerWaNumber !== undefined
+        ? patch.ownerWaNumber
+        : patch.owner_phone !== undefined
+        ? patch.owner_phone
+        : undefined;
+    if (incomingOwnerPhone !== undefined) {
+      state.settings.ownerWaNumber = normalizePhoneDigits(incomingOwnerPhone);
+    }
+    if (patch.allowNoteToSelfCommands !== undefined) {
+      state.settings.allowNoteToSelfCommands = Boolean(patch.allowNoteToSelfCommands);
+    }
+    if (patch.autoReplyPaused !== undefined) {
+      state.settings.autoReplyPaused = Boolean(patch.autoReplyPaused);
     }
     if (patch.aiEnabled !== undefined) state.settings.aiEnabled = Boolean(patch.aiEnabled);
     if (patch.aiModel !== undefined) {
@@ -720,6 +937,10 @@ export function createStore(options = {}) {
       customerMessage: String(input.customerMessage || ""),
       replyMessage: String(input.replyMessage || ""),
       source: input.source || "template_local",
+      replyType: input.replyType || undefined,
+      responseTimeMs:
+        typeof input.responseTimeMs === "number" ? Math.max(0, Math.round(input.responseTimeMs)) : undefined,
+      costEstimate: input.costEstimate || undefined,
       reason: String(input.reason || ""),
       createdAt: nowIso(),
     };
@@ -740,6 +961,10 @@ export function createStore(options = {}) {
     getState,
     getSummary,
     save,
+    getSubscription,
+    updateSubscription,
+    incrementAiUsage,
+    ensureQuotaPeriodCurrent,
     listAccounts,
     getAccount,
     createAccount,
@@ -755,6 +980,11 @@ export function createStore(options = {}) {
     updateFaq,
     incrementFaqHit,
     deleteFaq,
+    listCorrections,
+    getCorrection,
+    addCorrection,
+    updateCorrection,
+    deleteCorrection,
     getSettings,
     updateSettings,
     listTickets,

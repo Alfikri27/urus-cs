@@ -149,12 +149,39 @@ export function matchLocalFaq(product, customerMessage) {
 
   return {
     source: "template_local",
+    replyType: "keyword",
     confident: true,
+    score: best.score,
     reply: best.faq.answer,
     matchedFaqId: best.faq.id,
     matchedQuestion: best.faq.question,
-    reason: best.reason || "Cocok FAQ lokal (0 kredit)",
+    reason: best.reason || "Cocok kata kunci lokal (Rp 0)",
   };
+}
+
+/**
+ * Layer 1 across active products/brands (max 2 brands), choosing highest score.
+ */
+export function matchLocalFaqAcrossProducts(products, customerMessage, primaryProductId = "") {
+  if (!Array.isArray(products) || products.length === 0) return null;
+  let best = null;
+
+  for (const product of products) {
+    if (!product) continue;
+    const match = matchLocalFaq(product, customerMessage);
+    if (!match) continue;
+    const adjustedScore = match.score + (product.id === primaryProductId ? 1 : 0);
+    if (!best || adjustedScore > best.adjustedScore) {
+      best = {
+        ...match,
+        adjustedScore,
+        matchedProductId: product.id,
+        matchedProductName: product.name,
+      };
+    }
+  }
+
+  return best;
 }
 
 function parseJsonFromGeminiText(rawText) {
@@ -180,19 +207,89 @@ function parseJsonFromGeminiText(rawText) {
 
 function buildCompactFaqContext(product) {
   const faqs = Array.isArray(product?.autoReplies)
-    ? product.autoReplies.filter((f) => f.enabled !== false).slice(0, 15)
+    ? product.autoReplies.filter((f) => f.enabled !== false).slice(0, 12)
     : [];
-  if (faqs.length === 0) return "(Belum ada FAQ tambahan)";
+  if (faqs.length === 0) return "(Belum ada kata kunci/FAQ)";
   return faqs
-    .map((f, idx) => `${idx + 1}. Q: ${f.question}\n   A: ${f.answer}`)
+    .map((f, idx) => {
+      const kws = Array.isArray(f.triggerKeywords) && f.triggerKeywords.length > 0
+        ? ` [${f.triggerKeywords.slice(0, 4).join(", ")}]`
+        : "";
+      return `${idx + 1}. Q: ${f.question}${kws}\n   A: ${f.answer}`;
+    })
     .join("\n");
 }
 
 /**
- * Layer 2 — Gemini AI with fallback model & strict JSON output
+ * Builds the Gemini system prompt with strict priority ordering:
+ * 1. ATURAN KOREKSI OWNER (PRIORITAS TERTINGGI — WAJIB DIIKUTI)
+ * 2. Konteks 2 Produk/Brand Aktif
+ * 3. Referensi Kata Kunci/FAQ ringkas
+ */
+export function buildGeminiSystemPrompt({
+  primaryProduct,
+  activeProducts = [],
+  corrections = [],
+}) {
+  const productsList =
+    Array.isArray(activeProducts) && activeProducts.length > 0
+      ? activeProducts
+      : primaryProduct
+      ? [primaryProduct]
+      : [];
+
+  const correctionLines =
+    Array.isArray(corrections) && corrections.length > 0
+      ? corrections.slice(0, 30).map((item, idx) => {
+          const ctx = item.quotedContext
+            ? ` (Konteks balasan sebelumnya: "${String(item.quotedContext).slice(0, 220)}")`
+            : "";
+          return `${idx + 1}. ${item.rule}${ctx}`;
+        })
+      : ["(Belum ada aturan koreksi khusus dari pemilik)"];
+
+  const brandSections = productsList.map((prod, idx) => {
+    const refText = String(prod?.productReference || "").slice(0, 3500) || "(Tidak ada referensi tambahan)";
+    return [
+      `--- Brand #${idx + 1}: ${prod?.name || prod?.id || "Produk"} ---`,
+      `Deskripsi: ${prod?.description || "-"}`,
+      `Gaya Bahasa: ${prod?.systemPrompt || "Ramah, sopan, dan akurat dalam Bahasa Indonesia."}`,
+      `Referensi Produk:\n${refText}`,
+    ].join("\n");
+  });
+
+  const faqSections = productsList.map(
+    (prod, idx) =>
+      `[FAQ Brand #${idx + 1}: ${prod?.name || prod?.id}]\n${buildCompactFaqContext(prod)}`
+  );
+
+  return [
+    "=== 1. ATURAN KOREKSI OWNER (PRIORITAS TERTINGGI — WAJIB DIIKUTI) ===",
+    "Jika ada konflik antara aturan koreksi di bawah ini dengan informasi produk/FAQ lama, WAJIB ikuti aturan koreksi owner.",
+    ...correctionLines,
+    "",
+    "=== 2. KONTEKS PRODUK / BRAND AKTIF ===",
+    ...brandSections,
+    "",
+    "=== 3. REFERENSI KATA KUNCI / FAQ RINGKAS ===",
+    ...faqSections,
+    "",
+    "=== ATURAN OUTPUT JSON KETAT ===",
+    "Jawab HANYA dengan JSON valid tanpa teks tambahan di luar JSON:",
+    '{ "confident": boolean, "reply": string, "reason": string }',
+    "- Set confident = true HANYA jika jawaban jelas didukung aturan koreksi owner, referensi produk, atau FAQ di atas.",
+    "- Set confident = false jika pertanyaan butuh cek transaksi/data pribadi, kebijakan khusus, promo baru, atau tidak ada di referensi. Jangan mengarang!",
+    "- Jika confident = false, kosongkan reply atau isi ringkasan alasan di reason.",
+  ].join("\n");
+}
+
+/**
+ * Layer 2 — Cloud API Gemini (`gemini-3.5-flash-lite`) with strict JSON output
  */
 export async function callGeminiLayer({
   product,
+  activeProducts = [],
+  corrections = [],
   customerMessage,
   history = [],
   settings = {},
@@ -203,6 +300,7 @@ export async function callGeminiLayer({
     return {
       source: "gemini_ai",
       confident: false,
+      hadError: true,
       reply: "",
       model: settings.aiModel || "gemini-3.5-flash-lite",
       reason: "API key Gemini belum dikonfigurasi",
@@ -212,6 +310,7 @@ export async function callGeminiLayer({
     return {
       source: "gemini_ai",
       confident: false,
+      hadError: true,
       reply: "",
       model: settings.aiModel || "gemini-3.5-flash-lite",
       reason: "Fetch tidak tersedia di runtime",
@@ -223,24 +322,11 @@ export async function callGeminiLayer({
     primaryModel === "gemini-3.5-flash" ? "gemini-3.5-flash-lite" : "gemini-3.5-flash";
   const modelsToTry = [primaryModel, fallbackModel];
 
-  const productRef = String(product?.productReference || "").slice(0, 4000);
-  const systemText = [
-    product?.systemPrompt ||
-      `Kamu adalah asisten Customer Service ramah untuk ${product?.name || "produk kami"}.`,
-    "",
-    "=== REFERENSI PRODUK ===",
-    productRef || "(Tidak ada referensi tambahan)",
-    "",
-    "=== RINGKASAN FAQ PRODUK ===",
-    buildCompactFaqContext(product),
-    "",
-    "=== ATURAN OUTPUT JSON KETAT ===",
-    "Jawab HANYA dengan JSON valid tanpa teks tambahan di luar JSON:",
-    '{ "confident": boolean, "reply": string, "reason": string }',
-    "- Set confident = true HANYA jika jawaban jelas didukung referensi produk atau FAQ di atas.",
-    "- Set confident = false jika pertanyaan butuh cek transaksi/data pribadi, kebijakan khusus, promo baru, atau tidak ada di referensi. Jangan mengarang!",
-    "- Jika confident = false, kosongkan reply atau isi ringkasan alasan di reason.",
-  ].join("\n");
+  const systemText = buildGeminiSystemPrompt({
+    primaryProduct: product,
+    activeProducts,
+    corrections,
+  });
 
   const recentHistory = Array.isArray(history) ? history.slice(-8) : [];
   const contents = recentHistory.map((item) => ({
@@ -304,6 +390,7 @@ export async function callGeminiLayer({
         return {
           source: "gemini_ai",
           confident: true,
+          hadError: false,
           reply,
           model,
           reason,
@@ -313,6 +400,7 @@ export async function callGeminiLayer({
       return {
         source: "gemini_ai",
         confident: false,
+        hadError: false,
         reply: "",
         model,
         reason: reason || `AI (${model}) belum yakin menjawab pertanyaan ini`,
@@ -325,19 +413,27 @@ export async function callGeminiLayer({
   return {
     source: "gemini_ai",
     confident: false,
+    hadError: true,
     reply: "",
     model: primaryModel,
     reason: lastErrorReason,
   };
 }
 
+const DEFAULT_POLITE_FALLBACK =
+  "Sebentar ya kak, pesan Kakak sedang kami teruskan ke tim admin kami agar segera dibantu dengan lebih tepat.";
+
 /**
- * Orchestrates 2-layer customer reply + escalation when uncertain
+ * Orchestrates Hybrid 2-layer customer reply:
+ * Layer 1: Instant Keyword/FAQ (Rp 0, does not consume AI quota)
+ * Layer 2: Cloud Gemini API (checks licenseStatus + monthlyAiQuota, injects owner corrections first)
+ * Fallback: Polite response + optional escalation ticket
  */
 export async function processCustomerMessage({
   store,
   accountId = "",
-  productId,
+  productId = "auto",
+  strictProduct = false,
   customerJid = "simulasi@s.whatsapp.net",
   customerName = "Pelanggan",
   customerMessage,
@@ -347,36 +443,72 @@ export async function processCustomerMessage({
   recordLogs = true,
   createEscalationTicket = true,
 }) {
-  const product = store.getProduct(productId);
-  if (!product) {
-    throw new Error(`Produk "${productId}" tidak ditemukan.`);
+  const startedAt = Date.now();
+  const subscription = store.getSubscription();
+  const maxProducts = subscription.maxProducts || 2;
+  const allProducts = store.listProducts();
+
+  let primaryProduct = null;
+  if (productId && productId !== "auto") {
+    primaryProduct = store.getProduct(productId);
+    if (!primaryProduct) {
+      throw new Error(`Produk "${productId}" tidak ditemukan.`);
+    }
+  } else {
+    primaryProduct = allProducts[0] || null;
   }
+
+  if (!primaryProduct) {
+    throw new Error("Belum ada produk/brand aktif yang dikonfigurasi.");
+  }
+
+  const activeProducts = strictProduct
+    ? [primaryProduct]
+    : [
+        primaryProduct,
+        ...allProducts.filter((p) => p.id !== primaryProduct.id),
+      ].slice(0, maxProducts);
+
   const settings = store.getSettings();
   const message = String(customerMessage || "").trim();
   if (!message) {
     throw new Error("Pesan pelanggan tidak boleh kosong.");
   }
 
-  // Layer 1: Template / Local FAQ (0 credits)
-  const localMatch = matchLocalFaq(product, message);
+  // Layer 1: Instant Keyword/FAQ match across active brands (Rp 0, 0 AI quota)
+  const localMatch = matchLocalFaqAcrossProducts(
+    activeProducts,
+    message,
+    primaryProduct.id
+  );
   if (localMatch && localMatch.confident) {
-    store.incrementFaqHit(product.id, localMatch.matchedFaqId);
+    const responseTimeMs = Math.max(0, Date.now() - startedAt);
+    store.incrementFaqHit(localMatch.matchedProductId, localMatch.matchedFaqId);
     if (recordLogs) {
       store.addLog({
         accountId,
-        productId: product.id,
+        productId: localMatch.matchedProductId,
         customerName,
         customerMessage: message,
         replyMessage: localMatch.reply,
         source: "template_local",
+        replyType: "keyword",
+        responseTimeMs,
+        costEstimate: "Rp 0",
         reason: localMatch.reason,
       });
     }
     return {
       source: "template_local",
+      replyType: "keyword",
+      costEstimate: "Rp 0",
+      responseTimeMs,
+      quotaUsed: subscription.monthlyAiUsed,
+      quotaLimit: subscription.monthlyAiQuota,
       confident: true,
       reply: localMatch.reply,
       matchedFaqId: localMatch.matchedFaqId,
+      matchedProductId: localMatch.matchedProductId,
       reason: localMatch.reason,
       escalated: false,
       ticket: null,
@@ -384,13 +516,26 @@ export async function processCustomerMessage({
     };
   }
 
-  // Layer 2: Gemini AI
+  // Layer 2: Cloud Gemini API — enforce license & quota guard first
+  const politeFallback = settings.waitingMessage || DEFAULT_POLITE_FALLBACK;
   let aiReason = "AI Gemini dinonaktifkan di pengaturan";
   let usedModel = settings.aiModel || "gemini-3.5-flash-lite";
+  let aiHadError = false;
+  let blockedByPlanOrQuota = false;
 
-  if (settings.aiEnabled) {
+  if (subscription.licenseStatus !== "active") {
+    blockedByPlanOrQuota = true;
+    aiReason = `Lisensi paket berstatus "${subscription.licenseStatus}". Balas dengan fallback ramah tanpa memanggil Gemini.`;
+  } else if (subscription.monthlyAiUsed >= subscription.monthlyAiQuota) {
+    blockedByPlanOrQuota = true;
+    aiReason = `Kuota AI bulan ini sudah habis (${subscription.monthlyAiUsed}/${subscription.monthlyAiQuota}). Balas dengan fallback ramah.`;
+  } else if (settings.aiEnabled) {
+    const corrections =
+      typeof store.listCorrections === "function" ? store.listCorrections() : [];
     const aiResult = await callGeminiLayer({
-      product,
+      product: primaryProduct,
+      activeProducts,
+      corrections,
       customerMessage: message,
       history,
       settings,
@@ -399,24 +544,36 @@ export async function processCustomerMessage({
     });
     usedModel = aiResult.model || usedModel;
     aiReason = aiResult.reason || aiReason;
+    aiHadError = Boolean(aiResult.hadError);
 
     if (aiResult.confident && aiResult.reply) {
+      const updatedSub = store.incrementAiUsage(1);
+      const responseTimeMs = Math.max(0, Date.now() - startedAt);
       if (recordLogs) {
         store.addLog({
           accountId,
-          productId: product.id,
+          productId: primaryProduct.id,
           customerName,
           customerMessage: message,
           replyMessage: aiResult.reply,
           source: "gemini_ai",
+          replyType: "gemini",
+          responseTimeMs,
+          costEstimate: "1 Kuota AI",
           reason: `${aiResult.reason} (${usedModel})`,
         });
       }
       return {
         source: "gemini_ai",
+        replyType: "gemini",
+        costEstimate: "1 Kuota AI",
+        responseTimeMs,
+        quotaUsed: updatedSub.monthlyAiUsed,
+        quotaLimit: updatedSub.monthlyAiQuota,
         confident: true,
         reply: aiResult.reply,
         model: usedModel,
+        matchedProductId: primaryProduct.id,
         reason: aiResult.reason,
         escalated: false,
         ticket: null,
@@ -425,45 +582,96 @@ export async function processCustomerMessage({
     }
   }
 
-  // Escalation when uncertain
+  // Fallback / Escalation
+  const responseTimeMs = Math.max(0, Date.now() - startedAt);
+
+  if (blockedByPlanOrQuota) {
+    if (recordLogs) {
+      store.addLog({
+        accountId,
+        productId: primaryProduct.id,
+        customerName,
+        customerMessage: message,
+        replyMessage: politeFallback,
+        source: "fallback",
+        replyType: "fallback",
+        responseTimeMs,
+        costEstimate: "Rp 0",
+        reason: aiReason,
+      });
+    }
+    return {
+      source: "fallback",
+      replyType: "fallback",
+      costEstimate: "Rp 0",
+      responseTimeMs,
+      quotaUsed: subscription.monthlyAiUsed,
+      quotaLimit: subscription.monthlyAiQuota,
+      confident: false,
+      reply: politeFallback,
+      model: usedModel,
+      matchedProductId: primaryProduct.id,
+      reason: aiReason,
+      escalated: false,
+      ticket: null,
+      escalationMessage: null,
+    };
+  }
+
   let ticket = null;
   let escalationMessage = null;
 
   if (createEscalationTicket) {
     ticket = store.createTicket({
       accountId,
-      productId: product.id,
+      productId: primaryProduct.id,
       customerJid,
       customerName,
       customerQuestion: message,
     });
-    escalationMessage = formatEscalationMessage(ticket, product);
+    escalationMessage = formatEscalationMessage(ticket, primaryProduct);
   } else {
     escalationMessage = formatEscalationMessage(
-      { ticketNumber: 0, productId: product.id, customerName, customerQuestion: message },
-      product
+      {
+        ticketNumber: 0,
+        productId: primaryProduct.id,
+        customerName,
+        customerQuestion: message,
+      },
+      primaryProduct
     );
   }
 
-  const waitingReply = settings.sendWaitingMessage ? settings.waitingMessage : "";
+  const fallbackReply =
+    settings.sendWaitingMessage || aiHadError ? politeFallback : "";
 
   if (recordLogs) {
     store.addLog({
       accountId,
-      productId: product.id,
+      productId: primaryProduct.id,
       customerName,
       customerMessage: message,
-      replyMessage: waitingReply || "(Tidak mengirim pesan tunggu; dieskalasi ke owner)",
+      replyMessage:
+        fallbackReply || "(Tidak mengirim pesan tunggu; dieskalasi ke owner)",
       source: "waiting_escalation",
+      replyType: "fallback",
+      responseTimeMs,
+      costEstimate: "Rp 0",
       reason: aiReason,
     });
   }
 
   return {
     source: "waiting_escalation",
+    replyType: "fallback",
+    costEstimate: "Rp 0",
+    responseTimeMs,
+    quotaUsed: subscription.monthlyAiUsed,
+    quotaLimit: subscription.monthlyAiQuota,
     confident: false,
-    reply: waitingReply,
+    reply: fallbackReply,
     model: usedModel,
+    matchedProductId: primaryProduct.id,
     reason: aiReason,
     escalated: true,
     ticket,

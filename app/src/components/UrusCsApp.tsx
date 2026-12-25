@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   BookOpen,
   Bot,
+  FlaskConical,
   Inbox,
   LayoutDashboard,
   RefreshCw,
@@ -14,13 +15,16 @@ import {
 } from "lucide-react";
 import type {
   ConfirmRequest,
+  CorrectionRule,
   CsSettings,
   EscalationTicket,
   NavTab,
+  OwnerCommandResponse,
   ProductFaq,
   ProductProfile,
   ReplyLog,
   SimulationResult,
+  SubscriptionInfo,
   WaAccount,
 } from "@/lib/types";
 import {
@@ -31,14 +35,18 @@ import {
 } from "@/lib/api";
 import {
   DEMO_ACCOUNTS,
+  DEMO_CORRECTIONS,
   DEMO_LOGS,
   DEMO_PRODUCTS,
   DEMO_SETTINGS,
+  DEMO_SUBSCRIPTION,
   DEMO_TICKETS,
 } from "@/lib/demo-data";
 import { extractTriggerKeywords, simulateLocalReply } from "@/lib/cs-utils";
+import { executeLocalOwnerCommand } from "@/lib/owner-commands";
 import ConfirmModal from "./ConfirmModal";
 import OverviewSection from "./OverviewSection";
+import SimulatorSection from "./SimulatorSection";
 import AccountsSection from "./AccountsSection";
 import ProductsSection from "./ProductsSection";
 import TicketsLogsSection from "./TicketsLogsSection";
@@ -50,10 +58,11 @@ const NAV_ITEMS: Array<{
   shortLabel: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: "overview", label: "Ringkasan", shortLabel: "Ringkasan", icon: LayoutDashboard },
+  { id: "overview", label: "Ringkasan", shortLabel: "Ringkas", icon: LayoutDashboard },
+  { id: "simulator", label: "Simulator", shortLabel: "Simulasi", icon: FlaskConical },
   { id: "accounts", label: "Nomor WA", shortLabel: "WA", icon: Smartphone },
   { id: "products", label: "Skrip & FAQ", shortLabel: "Skrip", icon: BookOpen },
-  { id: "tickets", label: "Konfirmasi & Log", shortLabel: "Konfirmasi", icon: Inbox },
+  { id: "tickets", label: "Konfirmasi & Log", shortLabel: "Tiket", icon: Inbox },
   { id: "settings", label: "Pengaturan", shortLabel: "Setelan", icon: Settings },
 ];
 
@@ -64,8 +73,10 @@ export default function UrusCsApp() {
   const [loading, setLoading] = useState(true);
   const [hasGeminiKey, setHasGeminiKey] = useState(false);
 
+  const [subscription, setSubscription] = useState<SubscriptionInfo>(DEMO_SUBSCRIPTION);
   const [accounts, setAccounts] = useState<WaAccount[]>(DEMO_ACCOUNTS);
   const [products, setProducts] = useState<ProductProfile[]>(DEMO_PRODUCTS);
+  const [corrections, setCorrections] = useState<CorrectionRule[]>(DEMO_CORRECTIONS);
   const [settings, setSettings] = useState<CsSettings>(DEMO_SETTINGS);
   const [tickets, setTickets] = useState<EscalationTicket[]>(DEMO_TICKETS);
   const [logs, setLogs] = useState<ReplyLog[]>(DEMO_LOGS);
@@ -88,17 +99,21 @@ export default function UrusCsApp() {
     setLoading(true);
     try {
       const health = await workerApi.getHealth(targetUrl);
-      const [accRes, prodRes, tktRes, logRes, setRes] = await Promise.all([
+      const [subRes, accRes, prodRes, corrRes, tktRes, logRes, setRes] = await Promise.all([
+        workerApi.getSubscription(targetUrl),
         workerApi.getAccounts(targetUrl),
         workerApi.getProducts(targetUrl),
+        workerApi.getCorrections(targetUrl),
         workerApi.getTickets(targetUrl),
         workerApi.getLogs(targetUrl),
         workerApi.getSettings(targetUrl),
       ]);
       setWorkerOnline(Boolean(health.ok));
       setHasGeminiKey(Boolean(setRes.hasGeminiKey ?? health.hasGeminiKey));
+      if (subRes.subscription) setSubscription(subRes.subscription);
       setAccounts(accRes.accounts || []);
       setProducts(prodRes.products || []);
+      setCorrections(corrRes.corrections || []);
       setTickets(tktRes.tickets || []);
       setLogs(logRes.logs || []);
       setSettings(setRes.settings || DEMO_SETTINGS);
@@ -158,37 +173,55 @@ export default function UrusCsApp() {
 
   // --- Handlers (Real Worker + Local Preview fallback) ---
 
-  async function handleSimulate(productId: string, message: string): Promise<SimulationResult> {
+  async function handleSimulate(
+    productId: string,
+    message: string,
+    strictProduct = false
+  ): Promise<SimulationResult> {
     if (workerOnline) {
-      const res = await workerApi.simulate(workerUrl, { productId, message });
-      const [prodRes, tktRes, logRes] = await Promise.all([
+      const res = await workerApi.simulate(workerUrl, {
+        productId,
+        message,
+        strictProduct,
+      });
+      const [subRes, prodRes, tktRes, logRes] = await Promise.all([
+        workerApi.getSubscription(workerUrl),
         workerApi.getProducts(workerUrl),
         workerApi.getTickets(workerUrl),
         workerApi.getLogs(workerUrl),
       ]);
+      if (subRes.subscription) setSubscription(subRes.subscription);
       setProducts(prodRes.products || []);
       setTickets(tktRes.tickets || []);
       setLogs(logRes.logs || []);
       return res.result;
     }
 
-    const product = products.find((p) => p.id === productId);
-    if (!product) throw new Error("Produk tidak ditemukan.");
+    const activeProducts = products.slice(0, subscription.maxProducts || 2);
+    const primaryProduct =
+      productId && productId !== "auto"
+        ? products.find((p) => p.id === productId) || activeProducts[0]
+        : activeProducts[0];
+    if (!primaryProduct) throw new Error("Produk tidak ditemukan.");
 
+    const candidateProducts = strictProduct ? [primaryProduct] : activeProducts;
     const nextNum =
       tickets.reduce((max, t) => Math.max(max, t.ticketNumber), 0) + 1;
     const sim = simulateLocalReply({
-      product,
+      product: primaryProduct,
+      activeProducts: candidateProducts,
       customerMessage: message,
       waitingMessage: settings.waitingMessage,
       sendWaitingMessage: settings.sendWaitingMessage,
       nextTicketNumber: nextNum,
+      quotaUsed: subscription.monthlyAiUsed,
+      quotaLimit: subscription.monthlyAiQuota,
     });
 
-    if (sim.matchedFaqId) {
+    if (sim.matchedFaqId && sim.matchedProductId) {
       setProducts((prev) =>
         prev.map((p) =>
-          p.id !== productId
+          p.id !== sim.matchedProductId
             ? p
             : {
                 ...p,
@@ -208,11 +241,14 @@ export default function UrusCsApp() {
       {
         id: `log-local-${Date.now()}`,
         accountId: "preview-local",
-        productId,
+        productId: sim.matchedProductId || primaryProduct.id,
         customerName: "Simulasi Pelanggan",
         customerMessage: message,
         replyMessage: sim.reply || "(Dieskalasi ke owner tanpa pesan tunggu)",
         source: sim.source,
+        replyType: sim.replyType,
+        responseTimeMs: sim.responseTimeMs,
+        costEstimate: sim.costEstimate,
         reason: sim.reason,
         createdAt: new Date().toISOString(),
       },
@@ -220,6 +256,70 @@ export default function UrusCsApp() {
     ]);
 
     return sim;
+  }
+
+  async function handleRunOwnerCommand(payload: {
+    command: string;
+    productId?: string;
+    quotedText?: string;
+  }): Promise<OwnerCommandResponse> {
+    if (workerOnline) {
+      const res = await workerApi.executeOwnerCommand(workerUrl, {
+        command: payload.command,
+        productId: payload.productId,
+        quotedText: payload.quotedText,
+        fromMe: true,
+      });
+      if (res.state) {
+        setSubscription(res.state.subscription);
+        setSettings(res.state.settings);
+        setAccounts(res.state.accounts);
+        setProducts(res.state.products);
+        setCorrections(res.state.corrections);
+      }
+      const logRes = await workerApi.getLogs(workerUrl);
+      setLogs(logRes.logs || []);
+      return res;
+    }
+
+    const localRes = executeLocalOwnerCommand({
+      state: {
+        subscription,
+        settings,
+        accounts,
+        products,
+        corrections,
+      },
+      text: payload.command,
+      quotedText: payload.quotedText,
+      productId: payload.productId,
+    });
+
+    setSubscription(localRes.state.subscription);
+    setSettings(localRes.state.settings);
+    setAccounts(localRes.state.accounts);
+    setProducts(localRes.state.products);
+    setCorrections(localRes.state.corrections);
+
+    if (localRes.handled) {
+      setLogs((prev) => [
+        {
+          id: `log-owner-cmd-${Date.now()}`,
+          accountId: "preview-owner",
+          productId: payload.productId || products[0]?.id || "",
+          customerName: "Pemilik WA (Simulator)",
+          customerMessage: payload.command,
+          replyMessage: localRes.reply,
+          source: "owner_command",
+          replyType: "owner_command",
+          reason: `Perintah WA Pemilik (#${localRes.commandType})`,
+          createdAt: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+    }
+
+    return localRes;
   }
 
   async function handleCreateAccount(payload: {
@@ -231,6 +331,13 @@ export default function UrusCsApp() {
       const res = await workerApi.createAccount(workerUrl, payload);
       setAccounts((prev) => [...prev, res.account]);
     } else {
+      if (accounts.length >= subscription.maxWaAccounts) {
+        throw new Error(
+          subscription.maxWaAccounts === 1
+            ? "Batas paket tercapai: 1 akun langganan maksimal 1 nomor WhatsApp."
+            : `Batas paket tercapai: 1 akun langganan maksimal ${subscription.maxWaAccounts} nomor WhatsApp.`
+        );
+      }
       const localAcc: WaAccount = {
         id: `wa-local-${Date.now()}`,
         name: payload.name,
@@ -301,6 +408,13 @@ export default function UrusCsApp() {
       setProducts((prev) => [...prev, res.product]);
       showToast(`Produk "${res.product.name}" berhasil ditambahkan.`);
       return res.product;
+    }
+    if (products.length >= subscription.maxProducts) {
+      throw new Error(
+        subscription.maxProducts === 2
+          ? "Batas paket tercapai: maksimal 2 produk/brand fokus per langganan."
+          : `Batas paket tercapai: maksimal ${subscription.maxProducts} produk/brand fokus per langganan.`
+      );
     }
     const localProd: ProductProfile = {
       id: payload.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-" + Date.now().toString().slice(-3),
@@ -423,6 +537,65 @@ export default function UrusCsApp() {
       )
     );
     showToast("FAQ berhasil dihapus.");
+  }
+
+  async function handleCreateCorrection(payload: {
+    rule: string;
+    quotedContext?: string;
+    productId?: string;
+  }) {
+    if (workerOnline) {
+      const res = await workerApi.createCorrection(workerUrl, {
+        ...payload,
+        source: "manual",
+      });
+      setCorrections((prev) => [res.correction, ...prev]);
+    } else {
+      const now = new Date().toISOString();
+      const localItem: CorrectionRule = {
+        id: `cor-local-${Date.now()}`,
+        rule: payload.rule,
+        quotedContext: payload.quotedContext || "",
+        source: "manual",
+        ...(payload.productId ? { productId: payload.productId } : {}),
+        createdAt: now,
+        updatedAt: now,
+      };
+      setCorrections((prev) => [localItem, ...prev]);
+    }
+    showToast("Aturan koreksi owner berhasil disimpan.");
+  }
+
+  async function handleUpdateCorrection(id: string, patch: Partial<CorrectionRule>) {
+    if (workerOnline) {
+      const res = await workerApi.updateCorrection(workerUrl, id, patch);
+      setCorrections((prev) => prev.map((c) => (c.id === id ? res.correction : c)));
+    } else {
+      setCorrections((prev) =>
+        prev.map((c) =>
+          c.id === id ? { ...c, ...patch, updatedAt: new Date().toISOString() } : c
+        )
+      );
+    }
+    showToast("Perubahan aturan koreksi berhasil disimpan.");
+  }
+
+  async function handleDeleteCorrection(id: string) {
+    if (workerOnline) {
+      await workerApi.deleteCorrection(workerUrl, id);
+    }
+    setCorrections((prev) => prev.filter((c) => c.id !== id));
+    showToast("Aturan koreksi berhasil dihapus.");
+  }
+
+  async function handleSaveSubscription(patch: Partial<SubscriptionInfo>) {
+    if (workerOnline) {
+      const res = await workerApi.updateSubscription(workerUrl, patch);
+      setSubscription(res.subscription);
+    } else {
+      setSubscription((prev) => ({ ...prev, ...patch }));
+    }
+    showToast("Pengaturan paket langganan & kuota berhasil disimpan.");
   }
 
   async function handleReplyTicket(ticketId: string, answer: string, saveToFaq: boolean) {
@@ -704,8 +877,8 @@ export default function UrusCsApp() {
         {/* Preview Banner when offline */}
         {!workerOnline && !loading && (
           <div className="border-b border-sand-300/60 bg-cream-100 px-4 py-2 text-center text-xs text-cocoa-800 sm:px-6">
-            <strong>Mode Pratinjau Lokal · Worker Offline</strong> — Menampilkan data seed Urus
-            Absenku, Absensi Sidiq, &amp; Sabak Sentral Land dengan Simulator Lapis 1 lokal.
+            <strong>Mode Pratinjau Lokal · Worker Offline</strong> — Menampilkan paket{" "}
+            {subscription.planName} (1 WA · 2 Brand Fokus) dengan Simulator 2 Mode interaktif.
           </div>
         )}
 
@@ -728,19 +901,37 @@ export default function UrusCsApp() {
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-5 sm:px-6 lg:py-6">
           {activeTab === "overview" && (
             <OverviewSection
+              subscription={subscription}
               accounts={accounts}
               products={products}
+              corrections={corrections}
               tickets={tickets}
               settings={settings}
               workerOnline={workerOnline}
               hasGeminiKey={hasGeminiKey}
               onSimulate={handleSimulate}
               onNavigateTickets={() => setActiveTab("tickets")}
+              onNavigateSimulator={() => setActiveTab("simulator")}
+            />
+          )}
+
+          {activeTab === "simulator" && (
+            <SimulatorSection
+              subscription={subscription}
+              accounts={accounts}
+              products={products}
+              corrections={corrections}
+              settings={settings}
+              workerOnline={workerOnline}
+              onSimulateCustomer={handleSimulate}
+              onRunOwnerCommand={handleRunOwnerCommand}
+              onNavigateProducts={() => setActiveTab("products")}
             />
           )}
 
           {activeTab === "accounts" && (
             <AccountsSection
+              subscription={subscription}
               accounts={accounts}
               products={products}
               workerOnline={workerOnline}
@@ -756,7 +947,10 @@ export default function UrusCsApp() {
 
           {activeTab === "products" && (
             <ProductsSection
+              subscription={subscription}
+              accountCount={accounts.length}
               products={products}
+              corrections={corrections}
               requestConfirm={requestConfirm}
               onCreateProduct={handleCreateProduct}
               onUpdateProduct={handleUpdateProduct}
@@ -764,6 +958,9 @@ export default function UrusCsApp() {
               onAddFaq={handleAddFaq}
               onUpdateFaq={handleUpdateFaq}
               onDeleteFaq={handleDeleteFaq}
+              onCreateCorrection={handleCreateCorrection}
+              onUpdateCorrection={handleUpdateCorrection}
+              onDeleteCorrection={handleDeleteCorrection}
             />
           )}
 
@@ -781,12 +978,16 @@ export default function UrusCsApp() {
 
           {activeTab === "settings" && (
             <SettingsSection
+              subscription={subscription}
+              accountCount={accounts.length}
+              productCount={products.length}
               settings={settings}
               hasGeminiKey={hasGeminiKey}
               workerUrl={workerUrl}
               workerOnline={workerOnline}
               requestConfirm={requestConfirm}
               onSaveSettings={handleSaveSettings}
+              onSaveSubscription={handleSaveSubscription}
               onSaveGeminiKey={handleSaveGeminiKey}
               onDeleteGeminiKey={handleDeleteGeminiKey}
               onSaveWorkerUrl={handleSaveWorkerUrl}
@@ -795,12 +996,12 @@ export default function UrusCsApp() {
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation (5 clean tabs, zero horizontal overflow on 360px & 390px) */}
+      {/* Mobile Bottom Navigation (6 compact tabs, zero horizontal overflow on 360px & 390px) */}
       <nav
         aria-label="Navigasi bawah Urus CS"
         className="fixed inset-x-0 bottom-0 z-30 border-t border-cream-200 bg-white/95 backdrop-blur-md lg:hidden"
       >
-        <div className="grid grid-cols-5">
+        <div className="grid grid-cols-6">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -809,20 +1010,20 @@ export default function UrusCsApp() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`relative flex min-w-0 flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-medium transition ${
+                className={`relative flex min-w-0 flex-col items-center justify-center gap-0.5 px-0.5 py-2 text-[10px] font-medium transition ${
                   active ? "text-cocoa-900" : "text-cocoa-600"
                 }`}
               >
                 <span
-                  className={`flex h-7 w-11 items-center justify-center rounded-full transition ${
+                  className={`flex h-6 w-9 items-center justify-center rounded-full transition ${
                     active ? "bg-cream-200 text-cocoa-900" : ""
                   }`}
                 >
                   <Icon className="h-4 w-4" />
                 </span>
-                <span className="max-w-full truncate px-1">{item.shortLabel}</span>
+                <span className="max-w-full truncate px-0.5">{item.shortLabel}</span>
                 {item.id === "tickets" && pendingCount > 0 && (
-                  <span className="absolute top-1.5 right-3 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-600 px-1 text-[9px] font-bold text-white">
+                  <span className="absolute top-1 right-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-600 px-1 text-[9px] font-bold text-white">
                     {pendingCount}
                   </span>
                 )}

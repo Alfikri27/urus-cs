@@ -1,11 +1,14 @@
 import type {
+  CorrectionRule,
   CsSettings,
   EscalationTicket,
   HealthResponse,
+  OwnerCommandResponse,
   ProductFaq,
   ProductProfile,
   ReplyLog,
   SimulationResult,
+  SubscriptionInfo,
   WaAccount,
 } from "./types";
 
@@ -65,6 +68,57 @@ async function requestJson<T>(
 
 export const workerApi = {
   getHealth: (baseUrl: string) => requestJson<HealthResponse>(baseUrl, "/api/health"),
+
+  getSubscription: (baseUrl: string) =>
+    requestJson<{ ok: boolean; subscription: SubscriptionInfo }>(baseUrl, "/api/subscription"),
+
+  updateSubscription: (baseUrl: string, patch: Partial<SubscriptionInfo>) =>
+    requestJson<{ ok: boolean; subscription: SubscriptionInfo }>(baseUrl, "/api/subscription", {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+
+  getCorrections: (baseUrl: string) =>
+    requestJson<{ ok: boolean; corrections: CorrectionRule[] }>(baseUrl, "/api/corrections"),
+
+  createCorrection: (
+    baseUrl: string,
+    payload: { rule: string; quotedContext?: string; source?: "owner_wa" | "manual"; productId?: string }
+  ) =>
+    requestJson<{ ok: boolean; correction: CorrectionRule }>(baseUrl, "/api/corrections", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateCorrection: (baseUrl: string, id: string, patch: Partial<CorrectionRule>) =>
+    requestJson<{ ok: boolean; correction: CorrectionRule }>(
+      baseUrl,
+      `/api/corrections/${encodeURIComponent(id)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      }
+    ),
+
+  deleteCorrection: (baseUrl: string, id: string) =>
+    requestJson<{ ok: boolean }>(baseUrl, `/api/corrections/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+
+  executeOwnerCommand: (
+    baseUrl: string,
+    payload: {
+      command: string;
+      productId?: string;
+      quotedText?: string;
+      senderPhone?: string;
+      fromMe?: boolean;
+    }
+  ) =>
+    requestJson<OwnerCommandResponse>(baseUrl, "/api/owner-command", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 
   getAccounts: (baseUrl: string) =>
     requestJson<{ ok: boolean; accounts: WaAccount[] }>(baseUrl, "/api/accounts"),
@@ -242,7 +296,12 @@ export const workerApi = {
 
   simulate: (
     baseUrl: string,
-    payload: { productId: string; message: string; customerName?: string }
+    payload: {
+      productId: string;
+      message: string;
+      customerName?: string;
+      strictProduct?: boolean;
+    }
   ) =>
     requestJson<{ ok: boolean; result: SimulationResult }>(
       baseUrl,

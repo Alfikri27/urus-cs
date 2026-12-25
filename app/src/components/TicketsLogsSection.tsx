@@ -4,8 +4,10 @@ import React, { useState } from "react";
 import {
   CheckCircle2,
   Clock,
+  Crown,
   MessageSquareReply,
   Send,
+  ShieldAlert,
   Sparkles,
   Trash2,
   UserCheck,
@@ -320,10 +322,12 @@ export default function TicketsLogsSection({
           <div className="flex flex-wrap gap-2">
             {[
               { id: "all", label: "Semua" },
-              { id: "template_local", label: "Template 0 Kredit" },
-              { id: "gemini_ai", label: "AI Gemini" },
+              { id: "template_local", label: "Lapis 1 · Kata Kunci" },
+              { id: "gemini_ai", label: "Lapis 2 · Gemini" },
+              { id: "fallback", label: "Fallback" },
+              { id: "owner_command", label: "Perintah Owner" },
               { id: "owner_reply", label: "Balasan Owner" },
-              { id: "waiting_escalation", label: "Pesan Tunggu" },
+              { id: "waiting_escalation", label: "Eskalasi" },
             ].map((item) => (
               <button
                 key={item.id}
@@ -360,6 +364,16 @@ export default function TicketsLogsSection({
                       <span className="rounded-full bg-cream-100 px-2 py-0.5 text-[11px] text-cocoa-600">
                         {getProductName(log.productId)}
                       </span>
+                      {typeof log.responseTimeMs === "number" && (
+                        <span className="rounded-full bg-cream-50 px-2 py-0.5 text-[11px] text-cocoa-600 ring-1 ring-cream-200">
+                          {log.responseTimeMs} ms
+                        </span>
+                      )}
+                      {log.costEstimate && (
+                        <span className="rounded-full bg-cream-50 px-2 py-0.5 text-[11px] font-medium text-cocoa-700 ring-1 ring-cream-200">
+                          {log.costEstimate}
+                        </span>
+                      )}
                     </div>
                     <span className="text-xs text-cocoa-600">
                       {formatShortTime(log.createdAt)}
@@ -416,6 +430,22 @@ function LogSourceBadge({ source }: { source: ReplySource }) {
       <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900">
         <UserCheck className="h-3 w-3" />
         Balasan Owner
+      </span>
+    );
+  }
+  if (source === "owner_command") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-caramel-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-caramel-600">
+        <Crown className="h-3 w-3" />
+        Perintah Owner WA
+      </span>
+    );
+  }
+  if (source === "fallback") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900">
+        <ShieldAlert className="h-3 w-3" />
+        Fallback
       </span>
     );
   }

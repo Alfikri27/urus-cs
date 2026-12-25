@@ -1,5 +1,19 @@
 export type AccountStatus = "disconnected" | "qr" | "connecting" | "connected";
 
+export type LicenseStatus = "active" | "paused" | "expired";
+
+export interface SubscriptionInfo {
+  tenantId: string;
+  planName: string;
+  licenseStatus: LicenseStatus;
+  licenseKey: string;
+  maxWaAccounts: number;
+  maxProducts: number;
+  monthlyAiQuota: number;
+  monthlyAiUsed: number;
+  quotaPeriod: string;
+}
+
 export interface WaAccount {
   id: string;
   name: string;
@@ -36,8 +50,22 @@ export interface ProductProfile {
   updatedAt: string;
 }
 
+export type CorrectionSource = "owner_wa" | "manual";
+
+export interface CorrectionRule {
+  id: string;
+  rule: string;
+  quotedContext: string;
+  source: CorrectionSource;
+  productId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface CsSettings {
   ownerWaNumber: string;
+  allowNoteToSelfCommands: boolean;
+  autoReplyPaused: boolean;
   aiEnabled: boolean;
   aiModel: string;
   waitingMessage: string;
@@ -67,7 +95,11 @@ export type ReplySource =
   | "template_local"
   | "gemini_ai"
   | "owner_reply"
-  | "waiting_escalation";
+  | "waiting_escalation"
+  | "fallback"
+  | "owner_command";
+
+export type ReplyType = "keyword" | "gemini" | "fallback" | "owner_command";
 
 export interface ReplyLog {
   id: string;
@@ -77,6 +109,9 @@ export interface ReplyLog {
   customerMessage: string;
   replyMessage: string;
   source: ReplySource;
+  replyType?: ReplyType;
+  responseTimeMs?: number;
+  costEstimate?: string;
   reason: string;
   createdAt: string;
 }
@@ -88,18 +123,27 @@ export interface HealthResponse {
   hasGeminiKey: boolean;
   aiModel: string;
   aiEnabled: boolean;
+  autoReplyPaused?: boolean;
   connectedAccounts: number;
   totalAccounts: number;
   totalProducts: number;
+  totalCorrections?: number;
   totalFaqs: number;
   pendingTickets: number;
+  subscription?: SubscriptionInfo;
 }
 
 export interface SimulationResult {
   source: ReplySource;
+  replyType: "keyword" | "gemini" | "fallback";
+  costEstimate: string;
+  responseTimeMs: number;
+  quotaUsed: number;
+  quotaLimit: number;
   confident: boolean;
   reply: string;
   matchedFaqId?: string;
+  matchedProductId?: string;
   model?: string;
   reason: string;
   escalated: boolean;
@@ -107,7 +151,29 @@ export interface SimulationResult {
   escalationMessage: string | null;
 }
 
-export type NavTab = "overview" | "accounts" | "products" | "tickets" | "settings";
+export interface OwnerCommandStateSnapshot {
+  subscription: SubscriptionInfo;
+  settings: CsSettings;
+  accounts: WaAccount[];
+  products: ProductProfile[];
+  corrections: CorrectionRule[];
+}
+
+export interface OwnerCommandResponse {
+  ok: boolean;
+  handled: boolean;
+  commandType: string;
+  reply: string;
+  state: OwnerCommandStateSnapshot;
+}
+
+export type NavTab =
+  | "overview"
+  | "simulator"
+  | "accounts"
+  | "products"
+  | "tickets"
+  | "settings";
 
 export interface ConfirmRequest {
   title: string;

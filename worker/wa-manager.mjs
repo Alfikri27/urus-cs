@@ -9,9 +9,17 @@ import makeWASocket, {
 import QRCode from "qrcode";
 import pino from "pino";
 import { handleOwnerMessage, processCustomerMessage } from "./ai-engine.mjs";
+import { executeOwnerCommand, isOwnerCommandMessage } from "./owner-commands.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_SESSIONS_DIR = path.resolve(__dirname, "sessions");
+
+function sanitizePathSegment(value, fallback = "tenant-utama") {
+  const cleaned = String(value || "")
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]+/g, "-");
+  return cleaned || fallback;
+}
 
 function normalizePhone(input) {
   let digits = String(input || "").replace(/[^\d]/g, "");
@@ -55,7 +63,24 @@ function extractQuotedContext(message) {
 export function createWaManager({ store, getApiKey, sessionsDir = DEFAULT_SESSIONS_DIR }) {
   const sockets = new Map();
   const chatHistories = new Map();
+  const sentBotMessageIds = new Set();
   const logger = pino({ level: "silent" });
+
+  function getAccountSessionPath(accountId) {
+    const sub = typeof store.getSubscription === "function" ? store.getSubscription() : null;
+    const tenantSegment = sanitizePathSegment(sub?.tenantId, "tenant-utama");
+    const accountSegment = sanitizePathSegment(accountId, "wa-account");
+    return path.join(sessionsDir, tenantSegment, accountSegment);
+  }
+
+  function rememberSentMessageId(msgId) {
+    if (!msgId) return;
+    sentBotMessageIds.add(msgId);
+    if (sentBotMessageIds.size > 300) {
+      const oldest = sentBotMessageIds.values().next().value;
+      if (oldest) sentBotMessageIds.delete(oldest);
+    }
+  }
 
   function getHistory(key) {
     return chatHistories.get(key) || [];
@@ -76,7 +101,9 @@ export function createWaManager({ store, getApiKey, sessionsDir = DEFAULT_SESSIO
       : phoneToJid(jidOrPhone);
     if (!targetJid || !text) return null;
     try {
-      return await sock.sendMessage(targetJid, { text: String(text) });
+      const sent = await sock.sendMessage(targetJid, { text: String(text) });
+      if (sent?.key?.id) rememberSentMessageId(sent.key.id);
+      return sent;
     } catch (err) {
       store.updateAccount(accountId, {
         lastError: `Gagal kirim pesan: ${err?.message || "unknown"}`,
@@ -93,7 +120,7 @@ export function createWaManager({ store, getApiKey, sessionsDir = DEFAULT_SESSIO
       return store.getAccount(accountId);
     }
 
-    const sessionPath = path.join(sessionsDir, accountId);
+    const sessionPath = getAccountSessionPath(accountId);
     fs.mkdirSync(sessionPath, { recursive: true });
 
     store.updateAccount(accountId, {
@@ -208,7 +235,9 @@ export function createWaManager({ store, getApiKey, sessionsDir = DEFAULT_SESSIO
   }
 
   async function handleIncomingMessage(accountId, msg) {
-    if (!msg?.message || msg.key?.fromMe) return;
+    if (!msg?.message) return;
+    if (msg.key?.id && sentBotMessageIds.has(msg.key.id)) return;
+
     const remoteJid = msg.key?.remoteJid || "";
     if (!remoteJid || remoteJid === "status@broadcast" || remoteJid.endsWith("@g.us")) return;
 
@@ -218,15 +247,83 @@ export function createWaManager({ store, getApiKey, sessionsDir = DEFAULT_SESSIO
     const currentAccount = store.getAccount(accountId);
     if (!currentAccount) return;
 
-    store.updateAccount(accountId, { lastActiveAt: new Date().toISOString() });
-
     const settings = store.getSettings();
     const senderPhone = jidToPhone(remoteJid);
     const ownerPhone = normalizePhone(settings.ownerWaNumber);
+    const fromMe = Boolean(msg.key?.fromMe);
+    const { quotedMessageId, quotedText } = extractQuotedContext(msg.message);
 
-    // Check if message comes from owner WA
+    // 1. Owner `#` commands (from Owner WA OR Note-to-Self `fromMe` when enabled)
+    if (
+      isOwnerCommandMessage({
+        text,
+        senderPhone,
+        ownerWaNumber: settings.ownerWaNumber,
+        fromMe,
+        allowNoteToSelfCommands: settings.allowNoteToSelfCommands !== false,
+      })
+    ) {
+      store.updateAccount(accountId, { lastActiveAt: new Date().toISOString() });
+      const replyTarget = fromMe
+        ? remoteJid || sockets.get(accountId)?.user?.id || ""
+        : remoteJid;
+
+      // Preserve backward compatibility for `#tambah-faq`
+      if (/^#tambah-faq\b/i.test(text)) {
+        const legacyRes = handleOwnerMessage({
+          store,
+          text,
+          quotedMessageId,
+          quotedText,
+        });
+        if (legacyRes.handled && legacyRes.ownerConfirmation) {
+          await sendText(accountId, replyTarget, legacyRes.ownerConfirmation);
+          store.addLog({
+            accountId,
+            productId: currentAccount.productId,
+            customerName: fromMe ? "Pemilik (Note-to-Self)" : "Pemilik WA",
+            customerMessage: text,
+            replyMessage: legacyRes.ownerConfirmation,
+            source: "owner_command",
+            replyType: "owner_command",
+            reason: "Perintah WA Pemilik (#tambah-faq)",
+          });
+        }
+        return;
+      }
+
+      const cmdResult = executeOwnerCommand({
+        store,
+        text,
+        quotedText,
+        productId: currentAccount.productId,
+      });
+
+      if (cmdResult.handled) {
+        if (cmdResult.reply && replyTarget) {
+          await sendText(accountId, replyTarget, cmdResult.reply);
+        }
+        store.addLog({
+          accountId,
+          productId: currentAccount.productId,
+          customerName: fromMe ? "Pemilik (Note-to-Self)" : "Pemilik WA",
+          customerMessage: text,
+          replyMessage: cmdResult.reply || "(Perintah owner diproses)",
+          source: "owner_command",
+          replyType: "owner_command",
+          reason: `Perintah WA Pemilik (#${cmdResult.commandType})`,
+        });
+      }
+      return;
+    }
+
+    // Ignore all other outgoing messages from bot/own phone
+    if (fromMe) return;
+
+    store.updateAccount(accountId, { lastActiveAt: new Date().toISOString() });
+
+    // 2. Owner swipe-reply to escalation tickets
     if (ownerPhone && senderPhone && senderPhone === ownerPhone) {
-      const { quotedMessageId, quotedText } = extractQuotedContext(msg.message);
       const ownerResult = handleOwnerMessage({
         store,
         text,
@@ -246,9 +343,9 @@ export function createWaManager({ store, getApiKey, sessionsDir = DEFAULT_SESSIO
       return;
     }
 
-    // Customer incoming message
-    if (!currentAccount.autoReplyEnabled) return;
-    if (!currentAccount.productId || !store.getProduct(currentAccount.productId)) return;
+    // 3. Customer incoming message (respect global pause & account toggle)
+    if (settings.autoReplyPaused || !currentAccount.autoReplyEnabled) return;
+    if (store.listProducts().length === 0) return;
 
     const customerName = msg.pushName || senderPhone || "Pelanggan";
     const historyKey = `${accountId}:${remoteJid}`;
@@ -257,7 +354,7 @@ export function createWaManager({ store, getApiKey, sessionsDir = DEFAULT_SESSIO
     const result = await processCustomerMessage({
       store,
       accountId,
-      productId: currentAccount.productId,
+      productId: currentAccount.productId || "auto",
       customerJid: remoteJid,
       customerName,
       customerMessage: text,
@@ -292,7 +389,7 @@ export function createWaManager({ store, getApiKey, sessionsDir = DEFAULT_SESSIO
       }
     }
     if (clearSession) {
-      const sessionPath = path.join(sessionsDir, accountId);
+      const sessionPath = getAccountSessionPath(accountId);
       try {
         fs.rmSync(sessionPath, { recursive: true, force: true });
       } catch {
@@ -322,6 +419,7 @@ export function createWaManager({ store, getApiKey, sessionsDir = DEFAULT_SESSIO
     disconnectAccount,
     sendText,
     shutdownAll,
+    getAccountSessionPath,
     isConnected: (accountId) => sockets.has(accountId),
   };
 }

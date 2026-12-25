@@ -1,21 +1,54 @@
 import type {
+  CorrectionRule,
   CsSettings,
   EscalationTicket,
   ProductProfile,
   ReplyLog,
+  SubscriptionInfo,
   WaAccount,
 } from "./types";
 
 const SEED_TIME = "2026-12-25T02:00:00.000Z";
 
+function currentYearMonth(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+}
+
+export const DEMO_SUBSCRIPTION: SubscriptionInfo = {
+  tenantId: "tenant-utama",
+  planName: "Paket Komersial UMKM",
+  licenseStatus: "active",
+  licenseKey: "URUSCS-UMKM-2026",
+  maxWaAccounts: 1,
+  maxProducts: 2,
+  monthlyAiQuota: 3000,
+  monthlyAiUsed: 18,
+  quotaPeriod: currentYearMonth(),
+};
+
 export const DEMO_SETTINGS: CsSettings = {
   ownerWaNumber: "",
+  allowNoteToSelfCommands: true,
+  autoReplyPaused: false,
   aiEnabled: true,
   aiModel: "gemini-3.5-flash-lite",
   waitingMessage: "Sebentar ya kak, saya konfirmasi dulu ke tim kami ya.",
   sendWaitingMessage: true,
   autoLearnFromOwnerReply: true,
 };
+
+export const DEMO_CORRECTIONS: CorrectionRule[] = [
+  {
+    id: "cor-demo-1",
+    rule: "Selalu sebutkan bahwa Urus Absenku cukup sekali bayar tanpa biaya langganan bulanan.",
+    quotedContext: "",
+    source: "manual",
+    productId: "urus-absenku",
+    createdAt: SEED_TIME,
+    updatedAt: SEED_TIME,
+  },
+];
 
 export const DEMO_PRODUCTS: ProductProfile[] = [
   {
@@ -121,71 +154,14 @@ export const DEMO_PRODUCTS: ProductProfile[] = [
     ],
     updatedAt: SEED_TIME,
   },
-  {
-    id: "sabak-sentral-land",
-    name: "Sabak Sentral Land",
-    description:
-      "CS resmi informasi lokasi kavling, jadwal survei, dan skema pembayaran Sabak Sentral Land.",
-    systemPrompt:
-      "Kamu adalah CS profesional untuk Sabak Sentral Land. Jawab ramah dan jelas seputar lokasi, jadwal survei, legalitas, dan skema pembayaran. Untuk ketersediaan blok spesifik atau promo baru, set confident ke false agar dieskalasi ke tim.",
-    productReference:
-      "Sabak Sentral Land adalah proyek kavling & hunian strategis di kawasan Sabak Sentral dengan akses mudah ke jalan utama, layanan survei lokasi terjadwal setiap hari, pilihan pembayaran tunai maupun bertahap, serta pendampingan legalitas hingga serah terima.",
-    autoReplies: [
-      {
-        id: "ssl-lokasi",
-        triggerKeywords: ["lokasi", "alamat", "dimana", "di mana", "maps", "patokan"],
-        question: "Di mana lokasi Sabak Sentral Land?",
-        answer:
-          "Sabak Sentral Land berlokasi di kawasan strategis Sabak Sentral dengan akses mudah ke jalan utama dan fasilitas umum. Mau kami kirimkan titik Google Maps serta jadwal survei bareng tim marketing kami Kak?",
-        source: "manual",
-        enabled: true,
-        hitCount: 8,
-        updatedAt: SEED_TIME,
-      },
-      {
-        id: "ssl-survei",
-        triggerKeywords: ["survei", "survey", "cek lokasi", "kunjungan", "lihat lokasi"],
-        question: "Bagaimana cara jadwalkan survei lokasi?",
-        answer:
-          "Bisa banget Kak! Survei lokasi Sabak Sentral Land tersedia setiap hari didampingi tim marketing kami. Kakak rencananya nyaman survei hari apa dan jam berapa?",
-        source: "manual",
-        enabled: true,
-        hitCount: 6,
-        updatedAt: SEED_TIME,
-      },
-      {
-        id: "ssl-bayar",
-        triggerKeywords: ["cicilan", "kredit", "angsuran", "dp", "cara bayar", "skema bayar"],
-        question: "Apakah tersedia skema pembayaran bertahap atau cicilan?",
-        answer:
-          "Tersedia pilihan pembayaran tunai keras, tunai bertahap, dan skema cicilan fleksibel sesuai ketentuan proyek Sabak Sentral Land. Boleh infokan ukuran kavling yang diminati agar kami kirimkan simulasi rinciannya Kak?",
-        source: "manual",
-        enabled: true,
-        hitCount: 4,
-        updatedAt: SEED_TIME,
-      },
-    ],
-    updatedAt: SEED_TIME,
-  },
 ];
 
 export const DEMO_ACCOUNTS: WaAccount[] = [
   {
     id: "wa-urus-absenku",
-    name: "CS Urus Absenku",
+    name: "CS Utama UMKM",
     phone: "",
     productId: "urus-absenku",
-    status: "disconnected",
-    qrDataUrl: null,
-    autoReplyEnabled: true,
-    lastActiveAt: null,
-    lastError: null,
-  },
-  {
-    id: "wa-absensi-sidiq",
-    name: "Support Absensi Sidiq",
-    phone: "",
-    productId: "absensi-sidiq",
     status: "disconnected",
     qrDataUrl: null,
     autoReplyEnabled: true,
@@ -222,18 +198,24 @@ export const DEMO_LOGS: ReplyLog[] = [
     replyMessage:
       "Urus Absenku cukup sekali bayar selamanya tanpa biaya langganan bulanan Kak. Sudah termasuk fitur absen wajah cepat, anti titip absen, rekap otomatis, dan pendampingan setup langsung lewat WhatsApp.",
     source: "template_local",
+    replyType: "keyword",
+    responseTimeMs: 4,
+    costEstimate: "Rp 0",
     reason: 'Cocok kata kunci "sekali bayar"',
     createdAt: SEED_TIME,
   },
   {
     id: "log-demo-2",
-    accountId: "wa-absensi-sidiq",
+    accountId: "wa-urus-absenku",
     productId: "absensi-sidiq",
     customerName: "Fajar",
     customerMessage: "Kenapa tombol absen pulang saya terkunci ya min?",
     replyMessage:
       "Untuk absen Pulang, urutannya wajib: Masuk -> Mulai Istirahat -> Selesai Istirahat -> Pulang. Tombol Pulang baru terbuka setelah Mulai Istirahat dan Selesai Istirahat ditekan.",
     source: "template_local",
+    replyType: "keyword",
+    responseTimeMs: 3,
+    costEstimate: "Rp 0",
     reason: 'Cocok kata kunci "tombol pulang"',
     createdAt: SEED_TIME,
   },

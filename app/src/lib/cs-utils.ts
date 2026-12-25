@@ -176,24 +176,72 @@ export function matchLocalTemplate(
   return best;
 }
 
+export function matchLocalTemplateAcrossProducts(
+  products: ProductProfile[],
+  customerMessage: string,
+  primaryProductId = ""
+): (LocalFaqMatch & { matchedProduct: ProductProfile }) | null {
+  let best: (LocalFaqMatch & { matchedProduct: ProductProfile; adjustedScore: number }) | null = null;
+  for (const prod of products) {
+    const m = matchLocalTemplate(prod, customerMessage);
+    if (!m) continue;
+    const adjustedScore = m.score + (prod.id === primaryProductId ? 1 : 0);
+    if (!best || adjustedScore > best.adjustedScore) {
+      best = { ...m, matchedProduct: prod, adjustedScore };
+    }
+  }
+  if (!best) return null;
+  return {
+    faq: best.faq,
+    score: best.score,
+    reason: best.reason,
+    matchedProduct: best.matchedProduct,
+  };
+}
+
 export function simulateLocalReply(params: {
   product: ProductProfile;
+  activeProducts?: ProductProfile[];
   customerMessage: string;
   customerName?: string;
   waitingMessage: string;
   sendWaitingMessage: boolean;
   nextTicketNumber: number;
+  quotaUsed?: number;
+  quotaLimit?: number;
 }): SimulationResult {
-  const { product, customerMessage, waitingMessage, sendWaitingMessage, nextTicketNumber } = params;
+  const startedAt = Date.now();
+  const {
+    product,
+    activeProducts,
+    customerMessage,
+    waitingMessage,
+    sendWaitingMessage,
+    nextTicketNumber,
+    quotaUsed = 0,
+    quotaLimit = 3000,
+  } = params;
   const customerName = params.customerName || "Simulasi Pelanggan";
-  const matched = matchLocalTemplate(product, customerMessage);
+  const candidates =
+    activeProducts && activeProducts.length > 0 ? activeProducts : [product];
+  const matched = matchLocalTemplateAcrossProducts(
+    candidates,
+    customerMessage,
+    product.id
+  );
 
   if (matched) {
     return {
       source: "template_local",
+      replyType: "keyword",
+      costEstimate: "Rp 0",
+      responseTimeMs: Math.max(1, Date.now() - startedAt),
+      quotaUsed,
+      quotaLimit,
       confident: true,
       reply: matched.faq.answer,
       matchedFaqId: matched.faq.id,
+      matchedProductId: matched.matchedProduct.id,
       reason: matched.reason,
       escalated: false,
       ticket: null,
@@ -220,9 +268,16 @@ export function simulateLocalReply(params: {
 
   return {
     source: "waiting_escalation",
+    replyType: "fallback",
+    costEstimate: "Rp 0",
+    responseTimeMs: Math.max(1, Date.now() - startedAt),
+    quotaUsed,
+    quotaLimit,
     confident: false,
     reply: sendWaitingMessage ? waitingMessage : "",
-    reason: "Mode Pratinjau Lokal (Worker offline): tidak cocok template lokal sehingga dieskalasi ke owner.",
+    matchedProductId: product.id,
+    reason:
+      "Mode Pratinjau Lokal (Worker offline): tidak cocok kata kunci Lapis 1 sehingga masuk fallback & eskalasi owner.",
     escalated: true,
     ticket,
     escalationMessage: formatTicketEscalation(ticket, product.name),

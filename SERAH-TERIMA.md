@@ -131,3 +131,43 @@ Seluruh pengujian dan build telah dijalankan dan lulus dengan **0 error**:
    - **5/5 lulus (0 gagal)** — mencakup pencocokan template lokal, format tiket eskalasi, validasi & normalisasi nomor WA, deteksi `sekali:`, ekstraksi kata kunci, dan simulator lokal.
 4. **Production Build** (`C:\kerja\urus-cs\app` → `npm run build`):
    - **0 error** (Next.js 16.5.3 Turbopack berhasil mengompilasi dan mem-prerender seluruh rute).
+
+
+---
+
+## 4. Alur Komersial SaaS & Perintah WA Utama Pemilik
+
+### A. Batas Paket Langganan per Akun
+- **Maksimal 1 Nomor WhatsApp** per akun langganan (validasi di `POST /api/accounts` & UI).
+- **Maksimal 2 Produk / Brand Fokus** per akun langganan (validasi di `POST /api/products` & `#info`).
+- **Kuota Balasan AI Bulanan** (default 3.000/bulan, auto-reset tiap ganti bulan `YYYY-MM`). Balasan Lapis 1 Kata Kunci berbiaya **Rp 0** dan tidak mengurangi kuota AI.
+
+### B. Perintah WA Utama Pemilik (Owner WA & Note-to-Self)
+Kirim dari **Nomor WA Utama Pemilik** (`ownerWaNumber`) atau chat ke diri sendiri (**Note-to-Self**, bila toggle aktif):
+- `#kata <kunci> = <jawaban>` — tambah/perbarui kata kunci instan (atau `#kata <1|2> | <kunci> = <jawaban>`)
+- `#info <1|2|nama_brand> <isi referensi>` — tambah referensi pengetahuan ke produk/brand terkait (maks 2 brand)
+- `#koreksi <aturan / jawaban benar>` — simpan aturan koreksi prioritas tertinggi untuk Gemini (bila sambil *reply/quote* pesan sebelumnya, konteks pertanyaan/jawaban salah ikut tersimpan otomatis)
+- `#daftar` — cek status CS, kuota AI, daftar maks 2 brand, jumlah kata kunci, dan 3 koreksi terakhir
+- `#jeda` / `#lanjut` — jeda atau aktifkan kembali auto-reply CS
+- `#bantuan` — tampilkan panduan perintah singkat
+
+### C. Simulator Uji Alur di Dashboard Web
+Buka tab **Simulator** di `https://urus-cs.vercel.app` untuk langsung menguji dari HP atau desktop:
+- **Mode Pelanggan:** uji pertanyaan pelanggan dan lihat apakah dijawab **Lapis 1 (Kata Kunci, Rp 0)** atau **Lapis 2 (API Gemini)** beserta waktu respon (ms).
+- **Mode WA Pemilik:** uji langsung perintah `#kata`, `#info`, `#koreksi` (dengan teks quoted opsional), `#daftar`, `#jeda`, `#lanjut` dan lihat perubahan data secara real-time.
+
+---
+
+## 5. Panduan Singkat Migrasi Worker ke VPS Linux (PM2)
+
+1. Salin folder `worker/` ke VPS Linux (misal `/opt/urus-cs/worker`) beserta folder sesi `worker/sessions/<tenantId>/<accountId>` dan `worker/data/store.json`.
+2. Buat file `/opt/urus-cs/secrets/gemini.env` (chmod 600) berisi `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-3.5-flash-lite`, dan `AI_ENABLED=true`.
+3. Install dependensi dan jalankan dengan PM2:
+   ```bash
+   cd /opt/urus-cs/worker
+   npm ci --omit=dev
+   pm2 start ecosystem.config.cjs
+   pm2 save
+   pm2 startup
+   ```
+4. Pasang reverse proxy HTTPS (Nginx/Caddy/Cloudflare Tunnel) mengarah ke `127.0.0.1:3892`, lalu masukkan URL HTTPS tersebut di menu **Pengaturan → Koneksi Worker API** pada `https://urus-cs.vercel.app`.

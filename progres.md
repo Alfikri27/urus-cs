@@ -36,3 +36,11 @@ Lokasi Proyek: `C:\kerja\urus-cs\`
   - Repo GitHub baru dibuat & push ke main: https://github.com/Alfikri27/urus-cs (commit b0d1ead, 0 secret/env/session).
   - Deploy live Vercel tim sidiq-grup: https://urus-cs.vercel.app (HTTP 200).
   - Uji Playwright live 360px/390px/1280px di 5 tab: 0 console error, 0 overflow, ConfirmModal terverifikasi, PWA manifest & ikon 200.
+
+- 25 Des 2026 ~13:30 WIB - Upgrade Alur Komersial SaaS Urus CS (via Antigravity CLI):
+  - **Model Langganan & Limit:** 1 akun langganan = maks **1 nomor WhatsApp** (folder sesi per tenant `worker/sessions/<tenantId>/<accountId>`) + maks **2 produk/brand fokus** + **kuota AI bulanan 3.000** dengan meteran pemakaian & auto-reset ganti bulan (`YYYY-MM`).
+  - **Hybrid 2 Lapis (Full Cloud API Gemini, tanpa LLM lokal):** Lapis 1 Kata Kunci Instan (Rp 0, lintas maks 2 brand aktif, kuota AI tidak berkurang) → Lapis 2 API Gemini (`gemini-3.5-flash-lite` via header `x-goog-api-key`) dengan prioritas tertinggi pada **Aturan Koreksi Owner**, ditambah fallback ramah saat kuota habis/lisensi nonaktif/error.
+  - **Training Langsung Lewat WA Utama Pemilik (Owner WA):** Pengaturan `ownerWaNumber` + toggle Note-to-Self (`allowNoteToSelfCommands`) + perintah `#kata`, `#info`, `#koreksi` (dukungan reply/quoted message), `#daftar`, `#jeda`, `#lanjut`, `#bantuan` di `worker/owner-commands.mjs`, `wa-manager.mjs`, `POST /api/owner-command`, dan mirror lokal `app/src/lib/owner-commands.ts`.
+  - **Simulator Interaktif 2 Mode:** Tab **Simulator** di dashboard web dengan **Mode Pelanggan** (badge Lapis 1 Rp 0 vs Lapis 2 Gemini + waktu respon ms) & **Mode WA Pemilik** (eksekusi perintah `#` ke engine nyata + update real-time).
+  - **Kesiapan VPS Linux:** `worker/ecosystem.config.cjs` (PM2) & isolasi folder sesi `worker/sessions/<tenantId>/<accountId>`.
+  - **Verifikasi:** Worker test 7/7 lulus, `tsc --noEmit` 0 error, Frontend test 6/6 lulus, `next build` 0 error, Worker port 3892 aktif (`/health` ok), Playwright E2E lulus (0 console/page error, 0 overflow, `ConfirmModal` & PWA manifest 200 terverifikasi).

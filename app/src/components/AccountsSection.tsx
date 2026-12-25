@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import {
+  AlertCircle,
   Link2,
   Plus,
   QrCode,
@@ -11,10 +12,17 @@ import {
   Unplug,
   X,
 } from "lucide-react";
-import type { ConfirmRequest, ProductProfile, WaAccount } from "@/lib/types";
+import type {
+  ConfirmRequest,
+  ProductProfile,
+  SubscriptionInfo,
+  WaAccount,
+} from "@/lib/types";
 import { formatShortTime } from "@/lib/cs-utils";
+import SubscriptionMeter from "./SubscriptionMeter";
 
 interface AccountsSectionProps {
+  subscription: SubscriptionInfo;
   accounts: WaAccount[];
   products: ProductProfile[];
   workerOnline: boolean;
@@ -28,6 +36,7 @@ interface AccountsSectionProps {
 }
 
 export default function AccountsSection({
+  subscription,
   accounts,
   products,
   workerOnline,
@@ -45,7 +54,9 @@ export default function AccountsSection({
   const [newProductId, setNewProductId] = useState(products[0]?.id || "");
   const [qrAccountId, setQrAccountId] = useState<string | null>(null);
   const [connectingId, setConnectingId] = useState<string | null>(null);
+  const [limitNotice, setLimitNotice] = useState("");
 
+  const maxWaReached = accounts.length >= subscription.maxWaAccounts;
   const qrAccount = qrAccountId ? accounts.find((a) => a.id === qrAccountId) || null : null;
 
   function handleSubmitAdd(e: React.FormEvent) {
@@ -127,11 +138,24 @@ export default function AccountsSection({
 
   return (
     <div className="space-y-5">
+      <SubscriptionMeter
+        subscription={subscription}
+        accountCount={accounts.length}
+        productCount={products.length}
+        compact
+      />
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-cocoa-900">Nomor WhatsApp Multi-Akun</h2>
+          <h2 className="text-lg font-semibold text-cocoa-900">
+            Nomor WhatsApp ({accounts.length}/{subscription.maxWaAccounts})
+          </h2>
           <p className="text-xs text-cocoa-600">
-            Hubungkan beberapa nomor WhatsApp berbeda dan tautkan masing-masing ke skrip produk yang tepat.
+            Sesi Baileys tersimpan terisolasi di{" "}
+            <code className="rounded bg-cream-100 px-1 py-0.5 font-mono text-[11px]">
+              worker/sessions/{subscription.tenantId}/&lt;accountId&gt;
+            </code>
+            .
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -147,14 +171,43 @@ export default function AccountsSection({
           )}
           <button
             type="button"
-            onClick={() => setShowAddForm((prev) => !prev)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-cocoa-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-cocoa-800"
+            onClick={() => {
+              if (maxWaReached) {
+                setLimitNotice(
+                  subscription.maxWaAccounts === 1
+                    ? "Batas paket tercapai: 1 akun langganan maksimal 1 nomor WhatsApp."
+                    : `Batas paket tercapai: 1 akun langganan maksimal ${subscription.maxWaAccounts} nomor WhatsApp.`
+                );
+                return;
+              }
+              setLimitNotice("");
+              setShowAddForm((prev) => !prev);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+              maxWaReached
+                ? "border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                : "bg-cocoa-600 text-white hover:bg-cocoa-800"
+            }`}
           >
             <Plus className="h-4 w-4" />
-            Tambah Nomor WA
+            {maxWaReached
+              ? `Batas WA Tercapai (${accounts.length}/${subscription.maxWaAccounts})`
+              : "Tambah Nomor WA"}
           </button>
         </div>
       </div>
+
+      {(limitNotice || maxWaReached) && (
+        <div className="flex items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+          <p>
+            {limitNotice ||
+              (subscription.maxWaAccounts === 1
+                ? "Batas paket tercapai: 1 akun langganan maksimal 1 nomor WhatsApp. Hapus akun lama atau ubah batas paket di menu Pengaturan untuk menambah nomor baru."
+                : `Batas paket tercapai: 1 akun langganan maksimal ${subscription.maxWaAccounts} nomor WhatsApp.`)}
+          </p>
+        </div>
+      )}
 
       {showAddForm && (
         <form
