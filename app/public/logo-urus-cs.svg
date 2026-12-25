@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6D4C41"/>
+      <stop offset="100%" stop-color="#3E2723"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="34" y1="26" x2="96" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F5ECE3"/>
+      <stop offset="55%" stop-color="#D7B48C"/>
+      <stop offset="100%" stop-color="#C69763"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#bg)"/>
+  <rect x="10" y="10" width="108" height="108" rx="24" stroke="#C69763" stroke-opacity="0.35" stroke-width="2"/>
+  <!-- Headset arc -->
+  <path d="M36 66V58C36 42.536 48.536 30 64 30C79.464 30 92 42.536 92 58V66" stroke="url(#gold)" stroke-width="7" stroke-linecap="round"/>
+  <!-- Left & right ear cups -->
+  <rect x="27" y="56" width="14" height="24" rx="7" fill="#C69763"/>
+  <rect x="87" y="56" width="14" height="24" rx="7" fill="#C69763"/>
+  <!-- Chat bubble inside -->
+  <path d="M47 58C47 53.582 50.582 50 55 50H73C77.418 50 81 53.582 81 58V69C81 73.418 77.418 77 73 77H62L53 84V77H55C50.582 77 47 73.418 47 69V58Z" fill="#FBF8F4"/>
+  <!-- Three dots in chat bubble -->
+  <circle cx="57.5" cy="63.5" r="3" fill="#6D4C41"/>
+  <circle cx="64" cy="63.5" r="3" fill="#A66E43"/>
+  <circle cx="70.5" cy="63.5" r="3" fill="#C69763"/>
+  <!-- Mic boom -->
+  <path d="M94 78C94 89 84 95 72 95H66" stroke="#D7B48C" stroke-width="5" stroke-linecap="round"/>
+  <circle cx="64" cy="95" r="4" fill="#F5ECE3"/>
+</svg>

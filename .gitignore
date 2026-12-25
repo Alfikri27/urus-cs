@@ -1,0 +1,21 @@
+# Secrets & environment files
+secrets/
+*.env
+.env*
+
+# Worker runtime data & WhatsApp sessions
+worker/sessions/
+worker/data/store.json
+
+# Dependencies & build artifacts
+node_modules/
+app/.next/
+app/out/
+
+# Logs & temporary build harness files
+*.log
+agy-*.txt
+agy-*.ps1
+agy-*.log
+
+run-agy-*.ps1

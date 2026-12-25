@@ -1,0 +1,851 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  BookOpen,
+  Bot,
+  Inbox,
+  LayoutDashboard,
+  RefreshCw,
+  Settings,
+  Smartphone,
+  Wifi,
+  WifiOff,
+} from "lucide-react";
+import type {
+  ConfirmRequest,
+  CsSettings,
+  EscalationTicket,
+  NavTab,
+  ProductFaq,
+  ProductProfile,
+  ReplyLog,
+  SimulationResult,
+  WaAccount,
+} from "@/lib/types";
+import {
+  DEFAULT_WORKER_URL,
+  getSavedWorkerUrl,
+  setSavedWorkerUrl,
+  workerApi,
+} from "@/lib/api";
+import {
+  DEMO_ACCOUNTS,
+  DEMO_LOGS,
+  DEMO_PRODUCTS,
+  DEMO_SETTINGS,
+  DEMO_TICKETS,
+} from "@/lib/demo-data";
+import { extractTriggerKeywords, simulateLocalReply } from "@/lib/cs-utils";
+import ConfirmModal from "./ConfirmModal";
+import OverviewSection from "./OverviewSection";
+import AccountsSection from "./AccountsSection";
+import ProductsSection from "./ProductsSection";
+import TicketsLogsSection from "./TicketsLogsSection";
+import SettingsSection from "./SettingsSection";
+
+const NAV_ITEMS: Array<{
+  id: NavTab;
+  label: string;
+  shortLabel: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: "overview", label: "Ringkasan", shortLabel: "Ringkasan", icon: LayoutDashboard },
+  { id: "accounts", label: "Nomor WA", shortLabel: "WA", icon: Smartphone },
+  { id: "products", label: "Skrip & FAQ", shortLabel: "Skrip", icon: BookOpen },
+  { id: "tickets", label: "Konfirmasi & Log", shortLabel: "Konfirmasi", icon: Inbox },
+  { id: "settings", label: "Pengaturan", shortLabel: "Setelan", icon: Settings },
+];
+
+export default function UrusCsApp() {
+  const [activeTab, setActiveTab] = useState<NavTab>("overview");
+  const [workerUrl, setWorkerUrl] = useState<string>(DEFAULT_WORKER_URL);
+  const [workerOnline, setWorkerOnline] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [hasGeminiKey, setHasGeminiKey] = useState(false);
+
+  const [accounts, setAccounts] = useState<WaAccount[]>(DEMO_ACCOUNTS);
+  const [products, setProducts] = useState<ProductProfile[]>(DEMO_PRODUCTS);
+  const [settings, setSettings] = useState<CsSettings>(DEMO_SETTINGS);
+  const [tickets, setTickets] = useState<EscalationTicket[]>(DEMO_TICKETS);
+  const [logs, setLogs] = useState<ReplyLog[]>(DEMO_LOGS);
+
+  const [toast, setToast] = useState<{ text: string; tone: "ok" | "error" } | null>(null);
+  const [confirmState, setConfirmState] = useState<ConfirmRequest | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+
+  const showToast = useCallback((text: string, tone: "ok" | "error" = "ok") => {
+    setToast({ text, tone });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), 3500);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  const loadAllFromWorker = useCallback(async (targetUrl: string) => {
+    setLoading(true);
+    try {
+      const health = await workerApi.getHealth(targetUrl);
+      const [accRes, prodRes, tktRes, logRes, setRes] = await Promise.all([
+        workerApi.getAccounts(targetUrl),
+        workerApi.getProducts(targetUrl),
+        workerApi.getTickets(targetUrl),
+        workerApi.getLogs(targetUrl),
+        workerApi.getSettings(targetUrl),
+      ]);
+      setWorkerOnline(Boolean(health.ok));
+      setHasGeminiKey(Boolean(setRes.hasGeminiKey ?? health.hasGeminiKey));
+      setAccounts(accRes.accounts || []);
+      setProducts(prodRes.products || []);
+      setTickets(tktRes.tickets || []);
+      setLogs(logRes.logs || []);
+      setSettings(setRes.settings || DEMO_SETTINGS);
+      return true;
+    } catch {
+      setWorkerOnline(false);
+      return false;
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const saved = getSavedWorkerUrl();
+    setWorkerUrl(saved);
+    void loadAllFromWorker(saved);
+  }, [loadAllFromWorker]);
+
+  // Poll accounts gently when any account is awaiting QR scan or connecting
+  useEffect(() => {
+    if (!workerOnline) return;
+    const hasPendingQr = accounts.some(
+      (a) => a.status === "qr" || a.status === "connecting"
+    );
+    if (!hasPendingQr) return;
+    const timer = setInterval(async () => {
+      try {
+        const res = await workerApi.getAccounts(workerUrl);
+        setAccounts(res.accounts || []);
+      } catch {
+        // Ignore transient polling error
+      }
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [workerOnline, accounts, workerUrl]);
+
+  const requestConfirm = useCallback((req: ConfirmRequest) => {
+    setConfirmState(req);
+  }, []);
+
+  async function handleConfirmExecute() {
+    if (!confirmState) return;
+    setConfirmBusy(true);
+    try {
+      await confirmState.onConfirm();
+      setConfirmState(null);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Gagal memproses tindakan.",
+        "error"
+      );
+      setConfirmState(null);
+    } finally {
+      setConfirmBusy(false);
+    }
+  }
+
+  // --- Handlers (Real Worker + Local Preview fallback) ---
+
+  async function handleSimulate(productId: string, message: string): Promise<SimulationResult> {
+    if (workerOnline) {
+      const res = await workerApi.simulate(workerUrl, { productId, message });
+      const [prodRes, tktRes, logRes] = await Promise.all([
+        workerApi.getProducts(workerUrl),
+        workerApi.getTickets(workerUrl),
+        workerApi.getLogs(workerUrl),
+      ]);
+      setProducts(prodRes.products || []);
+      setTickets(tktRes.tickets || []);
+      setLogs(logRes.logs || []);
+      return res.result;
+    }
+
+    const product = products.find((p) => p.id === productId);
+    if (!product) throw new Error("Produk tidak ditemukan.");
+
+    const nextNum =
+      tickets.reduce((max, t) => Math.max(max, t.ticketNumber), 0) + 1;
+    const sim = simulateLocalReply({
+      product,
+      customerMessage: message,
+      waitingMessage: settings.waitingMessage,
+      sendWaitingMessage: settings.sendWaitingMessage,
+      nextTicketNumber: nextNum,
+    });
+
+    if (sim.matchedFaqId) {
+      setProducts((prev) =>
+        prev.map((p) =>
+          p.id !== productId
+            ? p
+            : {
+                ...p,
+                autoReplies: p.autoReplies.map((f) =>
+                  f.id === sim.matchedFaqId ? { ...f, hitCount: f.hitCount + 1 } : f
+                ),
+              }
+        )
+      );
+    }
+
+    if (sim.ticket) {
+      setTickets((prev) => [sim.ticket!, ...prev]);
+    }
+
+    setLogs((prev) => [
+      {
+        id: `log-local-${Date.now()}`,
+        accountId: "preview-local",
+        productId,
+        customerName: "Simulasi Pelanggan",
+        customerMessage: message,
+        replyMessage: sim.reply || "(Dieskalasi ke owner tanpa pesan tunggu)",
+        source: sim.source,
+        reason: sim.reason,
+        createdAt: new Date().toISOString(),
+      },
+      ...prev,
+    ]);
+
+    return sim;
+  }
+
+  async function handleCreateAccount(payload: {
+    name: string;
+    productId: string;
+    phone?: string;
+  }) {
+    if (workerOnline) {
+      const res = await workerApi.createAccount(workerUrl, payload);
+      setAccounts((prev) => [...prev, res.account]);
+    } else {
+      const localAcc: WaAccount = {
+        id: `wa-local-${Date.now()}`,
+        name: payload.name,
+        phone: (payload.phone || "").replace(/[^\d]/g, ""),
+        productId: payload.productId,
+        status: "disconnected",
+        qrDataUrl: null,
+        autoReplyEnabled: true,
+        lastActiveAt: null,
+        lastError: null,
+      };
+      setAccounts((prev) => [...prev, localAcc]);
+    }
+    showToast(`Akun WA "${payload.name}" berhasil ditambahkan.`);
+  }
+
+  async function handleUpdateAccount(id: string, patch: Partial<WaAccount>) {
+    if (workerOnline) {
+      const res = await workerApi.updateAccount(workerUrl, id, patch);
+      setAccounts((prev) => prev.map((a) => (a.id === id ? res.account : a)));
+    } else {
+      setAccounts((prev) => prev.map((a) => (a.id === id ? { ...a, ...patch } : a)));
+    }
+    showToast("Perubahan akun WA berhasil disimpan.");
+  }
+
+  async function handleDeleteAccount(id: string) {
+    if (workerOnline) {
+      await workerApi.deleteAccount(workerUrl, id);
+    }
+    setAccounts((prev) => prev.filter((a) => a.id !== id));
+    showToast("Akun WA berhasil dihapus.");
+  }
+
+  async function handleConnectAccount(id: string): Promise<WaAccount | null> {
+    if (!workerOnline) return null;
+    const res = await workerApi.connectAccount(workerUrl, id);
+    setAccounts((prev) => prev.map((a) => (a.id === id ? res.account : a)));
+    return res.account;
+  }
+
+  async function handleDisconnectAccount(id: string) {
+    if (workerOnline) {
+      const res = await workerApi.disconnectAccount(workerUrl, id);
+      setAccounts((prev) => prev.map((a) => (a.id === id ? res.account : a)));
+    } else {
+      setAccounts((prev) =>
+        prev.map((a) => (a.id === id ? { ...a, status: "disconnected", qrDataUrl: null } : a))
+      );
+    }
+    showToast("Koneksi akun WA diputuskan.");
+  }
+
+  async function handleRefreshAccounts() {
+    if (!workerOnline) return;
+    const res = await workerApi.getAccounts(workerUrl);
+    setAccounts(res.accounts || []);
+  }
+
+  async function handleCreateProduct(payload: {
+    name: string;
+    description: string;
+    systemPrompt: string;
+    productReference: string;
+  }): Promise<ProductProfile | null> {
+    if (workerOnline) {
+      const res = await workerApi.createProduct(workerUrl, payload);
+      setProducts((prev) => [...prev, res.product]);
+      showToast(`Produk "${res.product.name}" berhasil ditambahkan.`);
+      return res.product;
+    }
+    const localProd: ProductProfile = {
+      id: payload.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-" + Date.now().toString().slice(-3),
+      name: payload.name,
+      description: payload.description,
+      systemPrompt: payload.systemPrompt,
+      productReference: payload.productReference,
+      autoReplies: [],
+      updatedAt: new Date().toISOString(),
+    };
+    setProducts((prev) => [...prev, localProd]);
+    showToast(`Produk "${localProd.name}" berhasil ditambahkan (pratinjau).`);
+    return localProd;
+  }
+
+  async function handleUpdateProduct(id: string, patch: Partial<ProductProfile>) {
+    if (workerOnline) {
+      const res = await workerApi.updateProduct(workerUrl, id, patch);
+      setProducts((prev) => prev.map((p) => (p.id === id ? res.product : p)));
+    } else {
+      setProducts((prev) =>
+        prev.map((p) =>
+          p.id === id ? { ...p, ...patch, updatedAt: new Date().toISOString() } : p
+        )
+      );
+    }
+    showToast("Skrip dan referensi produk berhasil disimpan.");
+  }
+
+  async function handleDeleteProduct(id: string) {
+    if (workerOnline) {
+      await workerApi.deleteProduct(workerUrl, id);
+    }
+    setProducts((prev) => prev.filter((p) => p.id !== id));
+    showToast("Produk berhasil dihapus.");
+  }
+
+  async function handleAddFaq(
+    productId: string,
+    payload: { question: string; answer: string; triggerKeywords: string[] }
+  ) {
+    const keywords =
+      payload.triggerKeywords.length > 0
+        ? payload.triggerKeywords
+        : extractTriggerKeywords(payload.question);
+
+    if (workerOnline) {
+      const res = await workerApi.addFaq(workerUrl, productId, {
+        ...payload,
+        triggerKeywords: keywords,
+      });
+      setProducts((prev) =>
+        prev.map((p) =>
+          p.id === productId ? { ...p, autoReplies: [res.faq, ...p.autoReplies] } : p
+        )
+      );
+    } else {
+      const localFaq: ProductFaq = {
+        id: `faq-local-${Date.now()}`,
+        question: payload.question,
+        answer: payload.answer,
+        triggerKeywords: keywords,
+        source: "manual",
+        enabled: true,
+        hitCount: 0,
+        updatedAt: new Date().toISOString(),
+      };
+      setProducts((prev) =>
+        prev.map((p) =>
+          p.id === productId ? { ...p, autoReplies: [localFaq, ...p.autoReplies] } : p
+        )
+      );
+    }
+    showToast("FAQ baru berhasil disimpan.");
+  }
+
+  async function handleUpdateFaq(
+    productId: string,
+    faqId: string,
+    patch: Partial<ProductFaq>
+  ) {
+    if (workerOnline) {
+      const res = await workerApi.updateFaq(workerUrl, productId, faqId, patch);
+      setProducts((prev) =>
+        prev.map((p) =>
+          p.id === productId
+            ? {
+                ...p,
+                autoReplies: p.autoReplies.map((f) => (f.id === faqId ? res.faq : f)),
+              }
+            : p
+        )
+      );
+    } else {
+      setProducts((prev) =>
+        prev.map((p) =>
+          p.id === productId
+            ? {
+                ...p,
+                autoReplies: p.autoReplies.map((f) =>
+                  f.id === faqId ? { ...f, ...patch, updatedAt: new Date().toISOString() } : f
+                ),
+              }
+            : p
+        )
+      );
+    }
+    showToast("Perubahan FAQ berhasil disimpan.");
+  }
+
+  async function handleDeleteFaq(productId: string, faqId: string) {
+    if (workerOnline) {
+      await workerApi.deleteFaq(workerUrl, productId, faqId);
+    }
+    setProducts((prev) =>
+      prev.map((p) =>
+        p.id === productId
+          ? { ...p, autoReplies: p.autoReplies.filter((f) => f.id !== faqId) }
+          : p
+      )
+    );
+    showToast("FAQ berhasil dihapus.");
+  }
+
+  async function handleReplyTicket(ticketId: string, answer: string, saveToFaq: boolean) {
+    if (workerOnline) {
+      const res = await workerApi.replyTicket(workerUrl, ticketId, { answer, saveToFaq });
+      setTickets((prev) => prev.map((t) => (t.id === ticketId ? res.ticket : t)));
+      if (res.savedFaq) {
+        const prodRes = await workerApi.getProducts(workerUrl);
+        setProducts(prodRes.products || []);
+      }
+      const logRes = await workerApi.getLogs(workerUrl);
+      setLogs(logRes.logs || []);
+    } else {
+      const target = tickets.find((t) => t.id === ticketId);
+      if (target) {
+        const now = new Date().toISOString();
+        setTickets((prev) =>
+          prev.map((t) =>
+            t.id === ticketId
+              ? {
+                  ...t,
+                  status: "answered",
+                  ownerAnswer: answer,
+                  savedToFaq: saveToFaq,
+                  answeredAt: now,
+                }
+              : t
+          )
+        );
+        if (saveToFaq) {
+          const newFaq: ProductFaq = {
+            id: `faq-learned-${Date.now()}`,
+            question: target.customerQuestion,
+            answer,
+            triggerKeywords: extractTriggerKeywords(target.customerQuestion),
+            source: "learned_wa",
+            enabled: true,
+            hitCount: 0,
+            updatedAt: now,
+          };
+          setProducts((prev) =>
+            prev.map((p) =>
+              p.id === target.productId
+                ? { ...p, autoReplies: [newFaq, ...p.autoReplies] }
+                : p
+            )
+          );
+        }
+        setLogs((prev) => [
+          {
+            id: `log-owner-${Date.now()}`,
+            accountId: target.accountId,
+            productId: target.productId,
+            customerName: target.customerName,
+            customerMessage: target.customerQuestion,
+            replyMessage: answer,
+            source: "owner_reply",
+            reason: `Dijawab dari dashboard web (tiket #${target.ticketNumber})`,
+            createdAt: now,
+          },
+          ...prev,
+        ]);
+      }
+    }
+    showToast(
+      saveToFaq
+        ? "Jawaban terkirim & otomatis disimpan ke FAQ produk."
+        : "Jawaban terkirim ke pelanggan."
+    );
+  }
+
+  async function handleDismissTicket(ticketId: string) {
+    if (workerOnline) {
+      const res = await workerApi.dismissTicket(workerUrl, ticketId);
+      setTickets((prev) => prev.map((t) => (t.id === ticketId ? res.ticket : t)));
+    } else {
+      setTickets((prev) =>
+        prev.map((t) =>
+          t.id === ticketId
+            ? { ...t, status: "dismissed", answeredAt: new Date().toISOString() }
+            : t
+        )
+      );
+    }
+    showToast("Tiket ditandai diabaikan.");
+  }
+
+  async function handleClearLogs() {
+    if (workerOnline) {
+      await workerApi.clearLogs(workerUrl);
+    }
+    setLogs([]);
+    showToast("Riwayat balasan berhasil dibersihkan.");
+  }
+
+  async function handleSaveSettings(patch: Partial<CsSettings>) {
+    if (workerOnline) {
+      const res = await workerApi.saveSettings(workerUrl, patch);
+      setSettings(res.settings);
+      setHasGeminiKey(Boolean(res.hasGeminiKey));
+    } else {
+      setSettings((prev) => ({ ...prev, ...patch }));
+    }
+    showToast("Pengaturan Urus CS berhasil disimpan.");
+  }
+
+  async function handleSaveGeminiKey(apiKey: string) {
+    if (!workerOnline) {
+      showToast("Hubungkan ke Worker lokal terlebih dahulu untuk menyimpan API Key.", "error");
+      return;
+    }
+    const res = await workerApi.saveGeminiKey(workerUrl, apiKey);
+    setHasGeminiKey(Boolean(res.hasGeminiKey));
+    showToast("Gemini API Key tersimpan aman di server Worker.");
+  }
+
+  async function handleDeleteGeminiKey() {
+    if (!workerOnline) return;
+    const res = await workerApi.deleteGeminiKey(workerUrl);
+    setHasGeminiKey(Boolean(res.hasGeminiKey));
+    showToast("Gemini API Key telah dihapus dari server Worker.");
+  }
+
+  async function handleSaveWorkerUrl(nextUrl: string) {
+    const saved = setSavedWorkerUrl(nextUrl);
+    setWorkerUrl(saved);
+    const online = await loadAllFromWorker(saved);
+    showToast(
+      online
+        ? "Berhasil terhubung ke server Worker Urus CS."
+        : "URL disimpan, namun server Worker belum merespons (Mode Pratinjau Lokal).",
+      online ? "ok" : "error"
+    );
+  }
+
+  const pendingCount = tickets.filter((t) => t.status === "pending").length;
+  const activeMeta = NAV_ITEMS.find((item) => item.id === activeTab) || NAV_ITEMS[0];
+
+  return (
+    <div className="min-h-screen w-full overflow-x-hidden bg-cream-50 text-cocoa-800">
+      {/* Desktop Left Sidebar */}
+      <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col border-r border-cream-200 bg-white lg:flex">
+        <div className="flex items-center gap-3 border-b border-cream-100 px-5 py-5">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src="/logo-urus-cs.svg"
+            alt="Logo Urus CS"
+            className="h-10 w-10 shrink-0 rounded-xl shadow-xs"
+          />
+          <div className="min-w-0">
+            <h1 className="truncate text-base font-bold tracking-tight text-cocoa-900">
+              Urus CS
+            </h1>
+            <p className="truncate text-xs text-cocoa-600">Multi-WA &amp; AI Gemini</p>
+          </div>
+        </div>
+
+        <nav className="flex-1 space-y-1.5 px-3 py-4" aria-label="Menu utama Urus CS">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-sm font-medium transition ${
+                  active
+                    ? "bg-cocoa-600 text-white shadow-xs"
+                    : "text-cocoa-800 hover:bg-cream-100"
+                }`}
+              >
+                <span className="flex items-center gap-3">
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span>{item.label}</span>
+                </span>
+                {item.id === "tickets" && pendingCount > 0 && (
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                      active ? "bg-white/20 text-white" : "bg-amber-100 text-amber-900"
+                    }`}
+                  >
+                    {pendingCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="space-y-2 border-t border-cream-100 p-4 text-xs">
+          <div
+            className={`flex items-center justify-between rounded-xl px-3 py-2 font-medium ${
+              workerOnline
+                ? "bg-emerald-50 text-emerald-800"
+                : "bg-cream-100 text-cocoa-700"
+            }`}
+          >
+            <span className="flex items-center gap-1.5 truncate">
+              {workerOnline ? (
+                <Wifi className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <WifiOff className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate">
+                {workerOnline ? "Worker Online" : "Pratinjau Lokal"}
+              </span>
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between rounded-xl bg-cream-50 px-3 py-2 text-cocoa-800">
+            <span className="flex items-center gap-1.5 truncate">
+              <Bot className="h-3.5 w-3.5 shrink-0 text-caramel-600" />
+              <span className="truncate">{settings.aiModel}</span>
+            </span>
+            <span
+              className={`h-2 w-2 shrink-0 rounded-full ${
+                settings.aiEnabled ? "bg-emerald-500" : "bg-sand-300"
+              }`}
+            />
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Container */}
+      <div className="flex min-h-screen flex-col pb-20 lg:pb-0 lg:pl-64">
+        {/* Top Header */}
+        <header className="sticky top-0 z-20 border-b border-cream-200 bg-cream-50/90 backdrop-blur-md">
+          <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2 px-4 py-3 sm:px-6 lg:py-4">
+            <div className="flex min-w-0 items-center gap-2.5">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src="/logo-urus-cs.svg"
+                alt="Urus CS"
+                className="h-8 w-8 shrink-0 rounded-lg lg:hidden"
+              />
+              <div className="min-w-0">
+                <p className="truncate text-sm font-bold text-cocoa-900 lg:text-lg">
+                  <span className="lg:hidden">Urus CS · </span>
+                  {activeMeta.label}
+                </p>
+                <p className="hidden text-xs text-cocoa-600 sm:block">
+                  Asisten Customer Service Multi-WhatsApp &amp; AI Gemini
+                </p>
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2">
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                  workerOnline
+                    ? "bg-emerald-100 text-emerald-800"
+                    : "bg-cream-200 text-cocoa-800"
+                }`}
+              >
+                {workerOnline ? (
+                  <Wifi className="h-3 w-3" />
+                ) : (
+                  <WifiOff className="h-3 w-3" />
+                )}
+                <span className="hidden sm:inline">
+                  {workerOnline ? "Worker Online" : "Mode Pratinjau Lokal · Worker Offline"}
+                </span>
+                <span className="sm:hidden">{workerOnline ? "Online" : "Pratinjau"}</span>
+              </span>
+
+              <button
+                type="button"
+                onClick={() => void loadAllFromWorker(workerUrl)}
+                aria-label="Muat ulang data"
+                className="rounded-xl border border-cream-200 bg-white p-2 text-cocoa-800 transition hover:bg-cream-100"
+              >
+                <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {/* Preview Banner when offline */}
+        {!workerOnline && !loading && (
+          <div className="border-b border-sand-300/60 bg-cream-100 px-4 py-2 text-center text-xs text-cocoa-800 sm:px-6">
+            <strong>Mode Pratinjau Lokal · Worker Offline</strong> — Menampilkan data seed Urus
+            Absenku, Absensi Sidiq, &amp; Sabak Sentral Land dengan Simulator Lapis 1 lokal.
+          </div>
+        )}
+
+        {/* Toast Notification */}
+        {toast && (
+          <div className="pointer-events-none fixed right-4 bottom-20 z-40 max-w-sm lg:bottom-6">
+            <div
+              className={`rounded-xl px-4 py-3 text-xs font-semibold shadow-lg ${
+                toast.tone === "error"
+                  ? "bg-red-700 text-white"
+                  : "bg-cocoa-900 text-cream-50"
+              }`}
+            >
+              {toast.text}
+            </div>
+          </div>
+        )}
+
+        {/* Active Page Section */}
+        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-5 sm:px-6 lg:py-6">
+          {activeTab === "overview" && (
+            <OverviewSection
+              accounts={accounts}
+              products={products}
+              tickets={tickets}
+              settings={settings}
+              workerOnline={workerOnline}
+              hasGeminiKey={hasGeminiKey}
+              onSimulate={handleSimulate}
+              onNavigateTickets={() => setActiveTab("tickets")}
+            />
+          )}
+
+          {activeTab === "accounts" && (
+            <AccountsSection
+              accounts={accounts}
+              products={products}
+              workerOnline={workerOnline}
+              requestConfirm={requestConfirm}
+              onCreateAccount={handleCreateAccount}
+              onUpdateAccount={handleUpdateAccount}
+              onDeleteAccount={handleDeleteAccount}
+              onConnectAccount={handleConnectAccount}
+              onDisconnectAccount={handleDisconnectAccount}
+              onRefreshAccounts={handleRefreshAccounts}
+            />
+          )}
+
+          {activeTab === "products" && (
+            <ProductsSection
+              products={products}
+              requestConfirm={requestConfirm}
+              onCreateProduct={handleCreateProduct}
+              onUpdateProduct={handleUpdateProduct}
+              onDeleteProduct={handleDeleteProduct}
+              onAddFaq={handleAddFaq}
+              onUpdateFaq={handleUpdateFaq}
+              onDeleteFaq={handleDeleteFaq}
+            />
+          )}
+
+          {activeTab === "tickets" && (
+            <TicketsLogsSection
+              tickets={tickets}
+              logs={logs}
+              products={products}
+              requestConfirm={requestConfirm}
+              onReplyTicket={handleReplyTicket}
+              onDismissTicket={handleDismissTicket}
+              onClearLogs={handleClearLogs}
+            />
+          )}
+
+          {activeTab === "settings" && (
+            <SettingsSection
+              settings={settings}
+              hasGeminiKey={hasGeminiKey}
+              workerUrl={workerUrl}
+              workerOnline={workerOnline}
+              requestConfirm={requestConfirm}
+              onSaveSettings={handleSaveSettings}
+              onSaveGeminiKey={handleSaveGeminiKey}
+              onDeleteGeminiKey={handleDeleteGeminiKey}
+              onSaveWorkerUrl={handleSaveWorkerUrl}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Mobile Bottom Navigation (5 clean tabs, zero horizontal overflow on 360px & 390px) */}
+      <nav
+        aria-label="Navigasi bawah Urus CS"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-cream-200 bg-white/95 backdrop-blur-md lg:hidden"
+      >
+        <div className="grid grid-cols-5">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`relative flex min-w-0 flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-medium transition ${
+                  active ? "text-cocoa-900" : "text-cocoa-600"
+                }`}
+              >
+                <span
+                  className={`flex h-7 w-11 items-center justify-center rounded-full transition ${
+                    active ? "bg-cream-200 text-cocoa-900" : ""
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                </span>
+                <span className="max-w-full truncate px-1">{item.shortLabel}</span>
+                {item.id === "tickets" && pendingCount > 0 && (
+                  <span className="absolute top-1.5 right-3 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-600 px-1 text-[9px] font-bold text-white">
+                    {pendingCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Mandatory ConfirmModal across entire app */}
+      <ConfirmModal
+        open={Boolean(confirmState)}
+        title={confirmState?.title || ""}
+        message={confirmState?.message || ""}
+        confirmLabel={confirmState?.confirmLabel}
+        cancelLabel={confirmState?.cancelLabel}
+        variant={confirmState?.variant || "primary"}
+        busy={confirmBusy}
+        onConfirm={handleConfirmExecute}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmState(null);
+        }}
+      />
+    </div>
+  );
+}

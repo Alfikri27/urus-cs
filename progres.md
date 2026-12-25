@@ -1,0 +1,32 @@
+# Progres Pembangunan — Urus CS
+
+Tanggal: 25 Desember 2026  
+Lokasi Proyek: `C:\kerja\urus-cs\`
+
+## Ringkasan Pencapaian
+
+| Tahap | Komponen | Status | Hasil |
+| --- | --- | --- | --- |
+| 1 | Keamanan & `.gitignore` | Selesai | `.gitignore` mengabaikan `secrets/`, `*.env`, `worker/sessions/`, `worker/data/store.json`, `node_modules/`, build artifact, dan file log sementara. File `secrets/gemini.env` tidak pernah dicetak atau dikembalikan ke respons API. |
+| 2 | Backend Worker (`worker/`, port `3892`) | Selesai | `package.json`, `env.mjs`, `store.mjs`, `ai-engine.mjs`, `wa-manager.mjs`, `server.mjs`, `start-worker.ps1`, dan `worker.test.mjs` terbangun lengkap dengan ESM (`"type": "module"`). |
+| 3 | Seed Read-Only Multi-Produk | Selesai | Seed awal otomatis membaca secara read-only dari `C:\kerja\mcp-whatsapp\` untuk `urus-absenku` (maks 20 FAQ) & `absensi-sidiq` (maks 20 FAQ), ditambah template siap pakai `sabak-sentral-land` (3 FAQ) beserta fallback bawaan. |
+| 4 | Frontend Web PWA (`app/`) | Selesai | Next.js 16 + React 19 + Tailwind CSS v4 + TypeScript bertema cokelat-krem Sidiq dengan 5 menu utama, `ConfirmModal` wajib pada semua aksi simpan/edit/hapus, mode pratinjau lokal, logo & ikon PWA lengkap. |
+| 5 | Verifikasi Akhir | Lulus 0 Error | Worker unit test (7/7), `tsc --noEmit` (0 error), Frontend unit test (5/5), dan `next build` (0 error). |
+
+## Daftar File Utama
+
+- Root: `.gitignore`, `progres.md`, `SERAH-TERIMA.md`
+- Backend Worker (`worker/`):
+  - `worker/package.json`
+  - `worker/env.mjs`
+  - `worker/store.mjs`
+  - `worker/ai-engine.mjs`
+  - `worker/wa-manager.mjs`
+  - `worker/server.mjs`
+  - `worker/start-worker.ps1`
+  - `worker/worker.test.mjs`
+- Frontend Web PWA (`app/`):
+  - `app/public/logo-urus-cs.svg`, `favicon.svg`, `manifest.json`, `icon-192.png`, `icon-512.png`, `apple-touch-icon.png`
+  - `app/src/app/layout.tsx`, `globals.css`, `page.tsx`
+  - `app/src/lib/types.ts`, `cs-utils.ts`, `demo-data.ts`, `api.ts`, `cs-utils.test.ts`
+  - `app/src/components/ConfirmModal.tsx`, `OverviewSection.tsx`, `AccountsSection.tsx`, `ProductsSection.tsx`, `TicketsLogsSection.tsx`, `SettingsSection.tsx`, `UrusCsApp.tsx`

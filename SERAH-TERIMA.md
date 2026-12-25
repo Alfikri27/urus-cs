@@ -1,0 +1,133 @@
+# Serah Terima Proyek — Urus CS
+
+**Urus CS** adalah platform Customer Service Multi-WhatsApp & AI Gemini dengan arsitektur balasan 2 lapis (Template 0 Kredit + AI Gemini), eskalasi manusia ke WhatsApp pribadi owner, serta mekanisme belajar FAQ otomatis melalui *swipe-reply* WhatsApp.
+
+---
+
+## 1. Arsitektur Sistem
+
+```text
+┌─────────────────────────────────────────────────────────────────────────┐
+│                    Frontend Web PWA (Next.js 16 + React 19)             │
+│   C:\kerja\urus-cs\app\  (Tema Cokelat-Krem Sidiq · Mobile & Desktop)   │
+│   - 5 Menu: Ringkasan, Nomor WA, Skrip & FAQ, Konfirmasi & Log, Setelan │
+│   - ConfirmModal wajib di setiap aksi edit/simpan & hapus               │
+│   - Mode Pratinjau Lokal otomatis bila Worker belum terjangkau          │
+└───────────────────────────────┬─────────────────────────────────────────┘
+                                │ REST API (JSON + CORS)
+                                ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                   Backend Worker Node.js ESM (Port 3892)                │
+│                        C:\kerja\urus-cs\worker\                         │
+│   - server.mjs      : HTTP API + CORS + Simulator lokal                 │
+│   - wa-manager.mjs  : Multi-WA Baileys (sesi terpisah per akun)         │
+│   - ai-engine.mjs   : Lapis 1 (FAQ Lokal 0 Kredit) → Lapis 2 (Gemini)   │
+│                       → Eskalasi Owner & Auto-Learn Swipe-Reply         │
+│   - store.mjs       : Persistence JSON + seed read-only mcp-whatsapp    │
+│   - env.mjs         : Loader aman secrets/gemini.env (tanpa expose key) │
+└───────────────────────────────┬─────────────────────────────────────────┘
+                                │
+             ┌──────────────────┴──────────────────┐
+             ▼                                     ▼
+   WhatsApp Multi-Sesi                  Google Gemini REST API
+   (worker/sessions/<id>)          (gemini-3.5-flash-lite → fallback
+                                    gemini-3.5-flash via header
+                                    x-goog-api-key, bukan di URL)
+```
+
+### Keamanan & Privasi
+- Kunci API dimuat dari `C:\kerja\urus-cs\secrets\gemini.env` (atau `process.env.GEMINI_API_KEY`) melalui `worker/env.mjs`.
+- Kunci API **hanya** dikirim melalui header HTTP `x-goog-api-key` saat panggilan internal ke Gemini API dan **tidak pernah** dicetak ke log, URL, atau respons endpoint mana pun.
+- `.gitignore` mengabaikan `secrets/`, `*.env`, `.env*`, `worker/sessions/`, `worker/data/store.json`, `node_modules/`, `app/.next/`, `app/out/`, serta file log.
+
+---
+
+## 2. Daftar Endpoint Backend Worker (`http://localhost:3892`)
+
+| Method | Endpoint | Fungsi |
+| --- | --- | --- |
+| `GET` | `/health`, `/api/health` | Status kesehatan worker, jumlah akun, produk, FAQ, tiket pending, dan status `hasGeminiKey` (tanpa nilai key) |
+| `GET` | `/api/summary` | Ringkasan KPI lengkap dashboard |
+| `GET` / `POST` | `/api/accounts` | Daftar akun WA & tambah akun WA baru |
+| `PATCH` / `DELETE` | `/api/accounts/:id` | Ubah nama/produk/auto-reply atau hapus akun WA |
+| `POST` | `/api/accounts/:id/connect` | Memulai sesi Baileys on-demand dan menghasilkan QR Code Data URL |
+| `POST` | `/api/accounts/:id/disconnect` | Memutuskan koneksi sesi WA |
+| `GET` / `POST` | `/api/products` | Daftar produk & tambah produk baru |
+| `PATCH` / `DELETE` | `/api/products/:id` | Ubah skrip/system prompt/referensi atau hapus produk |
+| `POST` | `/api/products/:id/faqs` | Tambah FAQ baru pada produk terkait |
+| `PATCH` / `DELETE` | `/api/products/:id/faqs/:faqId` | Edit atau hapus item FAQ |
+| `GET` | `/api/tickets` | Daftar tiket eskalasi (`?status=pending\|answered\|dismissed\|all`) |
+| `POST` | `/api/tickets/:id/reply` | Jawab tiket dari web (+ opsi `saveToFaq`) dan teruskan bila sesi WA aktif |
+| `POST` | `/api/tickets/:id/dismiss` | Tandai tiket sebagai diabaikan |
+| `GET` / `DELETE` | `/api/logs` | Ambil riwayat balasan (`?source=...`) atau bersihkan log |
+| `GET` / `POST` | `/api/settings` | Baca/simpan pengaturan WA Owner, pesan tunggu, auto-learn, dan konfigurasi AI |
+| `POST` / `DELETE` | `/api/settings/gemini-key` | Simpan atau hapus Gemini API Key secara aman |
+| `POST` | `/api/simulate` | Simulasi lokal 2 lapis + eskalasi tanpa mengirim pesan WhatsApp asli |
+
+---
+
+## 3. Cara Pakai Multi-WA & Belajar Otomatis (Swipe-Reply)
+
+### A. Menjalankan Backend Worker & Frontend
+1. **Jalankan Worker (port 3892):**
+   ```powershell
+   C:\kerja\urus-cs\worker\start-worker.ps1
+   ```
+2. **Jalankan Frontend (mode dev atau produksi):**
+   ```powershell
+   Set-Location C:\kerja\urus-cs\app
+   npm run dev
+   # atau setelah build:
+   npm run start
+   ```
+3. Buka menu **Pengaturan → Koneksi Worker API**, masukkan URL worker (`http://localhost:3892` untuk lokal atau domain tunnel HTTPS seperti `https://cs-api.sabaksentral.com`), lalu klik **Simpan & Uji Koneksi**.
+
+### B. Menghubungkan Multi-Nomor WhatsApp
+1. Buka menu **Nomor WA**, klik **+ Tambah Nomor WA**.
+2. Pilih **Skrip Produk Terhubung** agar setiap nomor WA hanya menjawab konteks produknya sendiri (isolasi multi-produk).
+3. Klik **Hubungkan / Scan QR**, lalu pindai QR Code dari WhatsApp di HP (*Perangkat Tertaut → Tautkan Perangkat*).
+
+### C. Eskalasi & Belajar Otomatis dari WA Pribadi Owner
+1. Isi **Nomor WA Pribadi Tujuan Konfirmasi** (`628...`) di menu **Pengaturan**.
+2. Ketika pelanggan bertanya hal yang tidak ada di FAQ (Lapis 1) dan AI Gemini (Lapis 2) menilai `confident: false`, Urus CS akan:
+   - Mengirim pesan tunggu ke pelanggan (bila aktif).
+   - Mengirim tiket eskalasi ke WA pribadi Owner dengan format:
+     ```text
+     [CS #<nomor> · <Nama Produk>]
+     Dari: <Nama Pelanggan>
+     Tanya: "<Pertanyaan Pelanggan>"
+
+     Balas (reply) pesan ini dengan jawaban yang benar untuk diteruskan ke pelanggan & disimpan ke FAQ. (Awali "sekali:" jika tidak perlu disimpan ke FAQ)
+     ```
+3. **Swipe-Reply di WA Owner:**
+   - **Balas biasa:** jawaban diteruskan ke pelanggan **dan** otomatis disimpan ke FAQ produk terkait (`source: "learned_wa"`) agar pertanyaan serupa di masa depan langsung terjawab 0 kredit di Lapis 1.
+   - **Awali `sekali:`** (contoh: `sekali: Pesanan Anda sedang dipacking hari ini.`): jawaban tetap diteruskan ke pelanggan, **tanpa** disimpan ke FAQ.
+   - **Tambah FAQ cepat dari WA Owner:**
+     ```text
+     #tambah-faq <nama-atau-id-produk>: <pertanyaan> | <jawaban>
+     ```
+
+---
+
+## 4. Referensi Best Practices Industri
+
+Desain alur UX, pengelolaan multi-channel inbox, knowledge base per produk, dan *human-in-the-loop handoff* pada Urus CS mengadopsi praktik terbaik dari:
+- **Intercom** (https://www.intercom.com) — Pemisahan jelas antara jawaban otomatis berbasis knowledge base, eskalasi terstruktur ke agen manusia, dan antarmuka yang tenang serta fokus.
+- **Respond.io** (https://respond.io) — Pengelolaan multi-nomor/channel terpusat dengan routing konteks yang terisolasi per lini bisnis/produk.
+- **Wati** (https://www.wati.io) — Pola otomasi WhatsApp Business yang cepat untuk FAQ/template sebelum melibatkan operator.
+- **Crisp** (https://crisp.chat) — Integrasi inbox eskalasi, riwayat percakapan ringkas, serta pengalaman mobile-friendly tanpa kepadatan visual.
+
+---
+
+## 5. Hasil Verifikasi
+
+Seluruh pengujian dan build telah dijalankan dan lulus dengan **0 error**:
+
+1. **Worker Unit Test** (`C:\kerja\urus-cs\worker` → `npm test`):
+   - **7/7 lulus (0 gagal)** — mencakup Lapis 1 (0 kredit + `hitCount`), Lapis 2 (mock Gemini header `x-goog-api-key` + fallback `gemini-3.5-flash`), eskalasi saat AI bingung, swipe-reply auto-learn & prefix `sekali:`, perintah `#tambah-faq` + isolasi multi-produk, seed read-only `mcp-whatsapp`, serta seluruh REST API + verifikasi anti-kebocoran API key.
+2. **TypeScript Check** (`C:\kerja\urus-cs\app` → `npx tsc --noEmit`):
+   - **0 error**.
+3. **Frontend Unit Test** (`C:\kerja\urus-cs\app` → `npm test` via `tsx --test`):
+   - **5/5 lulus (0 gagal)** — mencakup pencocokan template lokal, format tiket eskalasi, validasi & normalisasi nomor WA, deteksi `sekali:`, ekstraksi kata kunci, dan simulator lokal.
+4. **Production Build** (`C:\kerja\urus-cs\app` → `npm run build`):
+   - **0 error** (Next.js 16.5.3 Turbopack berhasil mengompilasi dan mem-prerender seluruh rute).
