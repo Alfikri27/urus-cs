@@ -62,3 +62,22 @@ Lokasi Proyek: `C:\kerja\urus-cs\`
 - Gaya bahasa: nama Airin hanya di sapaan/perkenalan awal; balasan lain memakai "saya", formal. "aku" pada FAQ diganti "saya". Prompt Gemini Urus CS dibuat formal dan tidak lagi mudah confident=false.
 - Uji: faq-dryrun 66/66, unit test worker 7/7, simulasi lokal tanpa kirim WA. Listener PID 23192 START debounceMs=2000; worker 3892 PID 27080 health 200.
 - Backup: C:\kerja\mcp-whatsapp\backup-ac143-20261225 dan C:\kerja\urus-cs\backup-ac143-20261225.
+
+
+## [26 Des 2026 00:02 WIB] AC-158 — Input/perbarui referensi CS via self-chat WhatsApp pemilik
+- Aturan tetap bro (25 Des 2026 23:19 WIB): pemilik memasukkan/memperbarui referensi CS dengan mengirim pesan ke nomor WhatsApp-nya sendiri (self-chat / Message Yourself).
+- Dikerjakan lewat Antigravity CLI (gemini-4-neon-medium).
+- Repo Alfikri27/urus-cs: commit 8edf9ba (fitur self-chat) + 97e25e9 (kembalikan deteksi direct-run PM2 pm_id yang sebelumnya hanya ada di file VPS).
+  - worker/self-chat-reference.mjs (baru): deteksi self-chat aman (fromMe + remoteJid = nomor/LID akun sendiri, suffix device, remoteJidAlt), anti-loop penanda "🤖 Urus CS"/"[Urus CS]" + id pesan terkirim, dedupe id tersimpan, abaikan pesan lama, parser perintah natural (tambah/update/hapus referensi, kata kunci, koreksi, daftar referensi, bantuan) + fallback teks bebas jadi referensi bertanda [Self-chat WA tanggal], anti-duplikat. Nomor ownerWaNumber yang berbeda dari akun CS tidak dianggap identitas sendiri.
+  - wa-manager.mjs: messages.upsert notify + append khusus self-chat; fromMe ke chat lain diabaikan; chat pelanggan tidak pernah mengubah referensi. Endpoint GET /api/self-chat-references dan POST /api/self-chat-references/simulate.
+  - UI: bagian "Input Referensi via WhatsApp Pemilik" di Pengaturan dan Skrip & FAQ, contoh format, riwayat referensi dari self-chat.
+  - Tes: worker 12/12, tsc 0 error, frontend 8/8, next build sukses.
+  - VPS: deploy /opt/urus-cs/worker, backup /opt/urus-cs/backup-ac158, PM2 urus-cs-worker online stabil, tes VPS 12/12, /health 200, /api/self-chat-references 200. Sempat restart loop ~23:48–23:55 WIB karena pm_id hilang; dipulihkan. urus-downloader-worker tidak disentuh. Worker Urus CS di VPS belum punya akun WA tersambung (connectedAccounts 0), jadi self-chat worker aktif setelah scan QR.
+  - Vercel produksi sidiq-grup: https://urus-cs.vercel.app / https://uruscs.online. Playwright 360/390/1280: panduan self-chat tampil, overflow 0, tidak ada elemen terpotong.
+- CS yang aktif membalas pelanggan = listener WhatsApp Web C:\kerja\mcp-whatsapp (repo Alfikri27/wa-cs-urusabsenku, commit 7cc2899):
+  - self-chat-reference.mjs (baru) + listener.mjs menangkap pesan fromMe di chat diri sendiri (antrean terpisah + scan sweep), simpan ke referensi-self-chat.json, kirim konfirmasi "🤖 Urus CS: ..." ke chat diri sendiri.
+  - cs-router.mjs: kata kunci tambahan self-chat ikut dicocokkan di lapis FAQ. gemini-reply.mjs: referensi, kata kunci, dan koreksi pemilik (prioritas tertinggi) dibaca ulang tiap panggilan.
+  - Tes: self-chat 5/5, faq-dryrun 86/86 (sama seperti sebelum). Backup backup-ac158-20261225.
+  - Listener di-restart 00:01 WIB (PID 17712) tanpa menutup Chrome profil-wa; WhatsApp tetap loggedIn=true, listener v2 self-chat terpasang.
+- Cara pakai: buka WhatsApp akun CS, buka chat ke diri sendiri (Message Yourself), kirim bahan/perintah, mis. "tambah referensi: ...", "kata kunci: ongkir = ...", "koreksi: ...", "update referensi: lama => baru", "hapus referensi: ...", "daftar referensi", atau teks bebas.
+
