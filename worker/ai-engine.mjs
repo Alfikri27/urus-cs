@@ -249,11 +249,11 @@ export function buildGeminiSystemPrompt({
       : ["(Belum ada aturan koreksi khusus dari pemilik)"];
 
   const brandSections = productsList.map((prod, idx) => {
-    const refText = String(prod?.productReference || "").slice(0, 3500) || "(Tidak ada referensi tambahan)";
+    const refText = String(prod?.productReference || "").slice(0, 24000) || "(Tidak ada referensi tambahan)";
     return [
       `--- Brand #${idx + 1}: ${prod?.name || prod?.id || "Produk"} ---`,
       `Deskripsi: ${prod?.description || "-"}`,
-      `Gaya Bahasa: ${prod?.systemPrompt || "Ramah, sopan, dan akurat dalam Bahasa Indonesia."}`,
+      `Gaya Bahasa: ${prod?.systemPrompt || "Formal, sopan, profesional, dan akurat dalam Bahasa Indonesia. Gunakan kata ganti diri saya."}`,
       `Referensi Produk:\n${refText}`,
     ].join("\n");
   });
@@ -277,8 +277,9 @@ export function buildGeminiSystemPrompt({
     "=== ATURAN OUTPUT JSON KETAT ===",
     "Jawab HANYA dengan JSON valid tanpa teks tambahan di luar JSON:",
     '{ "confident": boolean, "reply": string, "reason": string }',
-    "- Set confident = true HANYA jika jawaban jelas didukung aturan koreksi owner, referensi produk, atau FAQ di atas.",
-    "- Set confident = false jika pertanyaan butuh cek transaksi/data pribadi, kebijakan khusus, promo baru, atau tidak ada di referensi. Jangan mengarang!",
+    "- Jawab SELALU dengan formal, sopan, dan membantu memakai kata ganti diri saya. Jika pertanyaan di luar FAQ atau konteksnya membingungkan, tetap jawab langsung secara natural berdasarkan riwayat chat dan referensi produk; jangan membalas dengan kalimat menunggu.",
+    "- Set confident = true jika pertanyaan dapat dijawab atau ditanggapi secara membantu dari aturan koreksi owner, referensi produk, FAQ, atau riwayat chat.",
+    "- Set confident = false HANYA jika pertanyaan memang butuh cek transaksi/data pribadi manual yang tidak ada di referensi (misalnya status pembayaran atau lisensi pesanan tertentu). Jangan mengarang harga, fitur, atau kebijakan!",
     "- Jika confident = false, kosongkan reply atau isi ringkasan alasan di reason.",
   ].join("\n");
 }
@@ -386,7 +387,7 @@ export async function callGeminiLayer({
       const reply = String(parsed.reply || "").trim();
       const reason = String(parsed.reason || "").trim() || `Dijawab oleh ${model}`;
 
-      if (parsed.confident && reply) {
+      if (reply && (parsed.confident || reply)) {
         return {
           source: "gemini_ai",
           confident: true,
@@ -470,7 +471,31 @@ export async function processCustomerMessage({
       ].slice(0, maxProducts);
 
   const settings = store.getSettings();
-  const message = String(customerMessage || "").trim();
+  let message = String(customerMessage || "").trim();
+  // Konteks: pelanggan bertanya sesuatu, lalu hanya menyebut nama produk -> jawab pertanyaan sebelumnya.
+  {
+    const normSel = message.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+    const fillers = new Set(["yang", "yg", "produk", "prodak", "aplikasi", "kak", "ka", "min", "ya", "aja", "saja", "itu", "ini", "mau", "tanya"]);
+    const names = allProducts.flatMap((pr) => [pr?.name, pr?.id, String(pr?.name || "").split("\u00b7")[0]]).filter(Boolean)
+      .map((n) => String(n).toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim());
+    let rest = " " + normSel + " ";
+    let hitName = false;
+    for (const n of names.sort((a, b) => b.length - a.length)) {
+      if (n && rest.includes(" " + n + " ")) { rest = rest.replace(" " + n + " ", " "); hitName = true; }
+    }
+    const onlyProduct = hitName && rest.split(/\s+/).filter((w) => w && !fillers.has(w)).length === 0;
+    const hist = Array.isArray(history) ? history : [];
+    if (onlyProduct && hist.length) {
+      let prevUser = null;
+      for (let i = hist.length - 1; i >= 0; i--) {
+        const h = hist[i];
+        if (h && !(h.role === "assistant" || h.role === "model")) { prevUser = String(h.text || h.content || "").trim(); break; }
+      }
+      const prevNorm = String(prevUser || "").toLowerCase().replace(/[^a-z0-9\s]/g, " ").trim();
+      const greetingOnly = /^(halo+|hai+|hallo|hello|p|permisi|assalamualaikum|selamat (pagi|siang|sore|malam))( kak| min| admin)?$/.test(prevNorm);
+      if (prevUser && !greetingOnly && prevNorm !== normSel) message = prevUser;
+    }
+  }
   if (!message) {
     throw new Error("Pesan pelanggan tidak boleh kosong.");
   }

@@ -325,6 +325,7 @@ export default function TicketsLogsSection({
               { id: "template_local", label: "Lapis 1 · Kata Kunci" },
               { id: "gemini_ai", label: "Lapis 2 · Gemini" },
               { id: "fallback", label: "Fallback" },
+              { id: "owner_self_chat", label: "Self-Chat WA" },
               { id: "owner_command", label: "Perintah Owner" },
               { id: "owner_reply", label: "Balasan Owner" },
               { id: "waiting_escalation", label: "Eskalasi" },
@@ -430,6 +431,14 @@ function LogSourceBadge({ source }: { source: ReplySource }) {
       <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900">
         <UserCheck className="h-3 w-3" />
         Balasan Owner
+      </span>
+    );
+  }
+  if (source === "owner_self_chat") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-cocoa-800 px-2.5 py-0.5 text-[11px] font-semibold text-cream-50">
+        <Crown className="h-3 w-3 text-gold-400" />
+        Self-Chat WA Pemilik
       </span>
     );
   }

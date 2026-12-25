@@ -97,7 +97,8 @@ export type ReplySource =
   | "owner_reply"
   | "waiting_escalation"
   | "fallback"
-  | "owner_command";
+  | "owner_command"
+  | "owner_self_chat";
 
 export type ReplyType = "keyword" | "gemini" | "fallback" | "owner_command";
 
@@ -149,6 +150,33 @@ export interface SimulationResult {
   escalated: boolean;
   ticket: EscalationTicket | null;
   escalationMessage: string | null;
+}
+
+export type SelfChatReferenceKind = "referensi" | "kata_kunci" | "koreksi";
+
+export type SelfChatReferenceAction = "tambah" | "update" | "hapus";
+
+export interface SelfChatReferenceItem {
+  id: string;
+  productId: string;
+  productName: string;
+  kind: SelfChatReferenceKind;
+  action: SelfChatReferenceAction;
+  text: string;
+  createdAt: string;
+}
+
+export interface SelfChatSimulateResponse {
+  ok: boolean;
+  handled: boolean;
+  kind: SelfChatReferenceKind | null;
+  action: string | null;
+  reply: string;
+  reference: SelfChatReferenceItem | null;
+  references: SelfChatReferenceItem[];
+  state: OwnerCommandStateSnapshot & {
+    selfChatReferences: SelfChatReferenceItem[];
+  };
 }
 
 export interface OwnerCommandStateSnapshot {

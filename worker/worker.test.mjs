@@ -16,6 +16,15 @@ import {
   isOwnerCommandMessage,
   parseOwnerCommand,
 } from "./owner-commands.mjs";
+import {
+  BOT_CONFIRMATION_PREFIX,
+  executeSelfChatReference,
+  extractSelfChatMessageText,
+  isBotConfirmationMessage,
+  isOwnerSelfChatMessage,
+  isRecentSelfChatMessage,
+  parseSelfChatCommand,
+} from "./self-chat-reference.mjs";
 import { createWaManager } from "./wa-manager.mjs";
 import { createServer } from "./server.mjs";
 
@@ -613,12 +622,558 @@ test("REST API lengkap (/api/subscription, /api/corrections, /api/owner-command,
     assert.equal(simAi.data.result.quotaLimit, 3500);
     assert.equal(typeof simAi.data.result.responseTimeMs, "number");
 
-    // 7. Delete Gemini key
+    // 7. Self-chat references API (GET & POST simulate) without leaking key
+    const simSelfRef = await reqJson("POST", "/api/self-chat-references/simulate", {
+      text: "tambah referensi: Promo khusus bulan ini gratis setup untuk 2 cabang.",
+    });
+    assert.equal(simSelfRef.status, 200);
+    assert.equal(simSelfRef.data.ok, true);
+    assert.equal(simSelfRef.data.kind, "referensi");
+    assert.equal(simSelfRef.data.action, "tambah");
+    assert.ok(simSelfRef.data.reply.startsWith(BOT_CONFIRMATION_PREFIX));
+    assert.ok(simSelfRef.data.references.length >= 1);
+
+    const getSelfRefs = await reqJson("GET", "/api/self-chat-references");
+    assert.equal(getSelfRefs.status, 200);
+    assert.equal(getSelfRefs.data.ok, true);
+    assert.ok(getSelfRefs.data.references.length >= 1);
+    assert.equal(getSelfRefs.data.references[0].kind, "referensi");
+    assert.equal(getSelfRefs.data.references[0].action, "tambah");
+
+    // 8. Delete Gemini key
     const delKey = await reqJson("DELETE", "/api/settings/gemini-key");
     assert.equal(delKey.status, 200);
     assert.equal(delKey.data.hasGeminiKey, false);
   } finally {
     await new Promise((resolve) => server.close(resolve));
+    tmp.cleanup();
+  }
+});
+
+test("Self-chat deteksi aman: JID nomor sendiri, suffix device :NN, LID sendiri, remoteJidAlt, dan tolak chat pelanggan", () => {
+  const sockUser = {
+    id: "6281234567890:14@s.whatsapp.net",
+    lid: "9988776655:3@lid",
+  };
+
+  // 1. Self-chat via JID nomor sendiri (meski sock.user.id bersuffix device :14)
+  assert.equal(
+    isOwnerSelfChatMessage({
+      msg: { key: { fromMe: true, remoteJid: "6281234567890@s.whatsapp.net" } },
+      sockUser,
+    }),
+    true
+  );
+
+  // 2. Self-chat via LID sendiri (abaikan suffix :3)
+  assert.equal(
+    isOwnerSelfChatMessage({
+      msg: { key: { fromMe: true, remoteJid: "9988776655@lid" } },
+      sockUser,
+    }),
+    true
+  );
+
+  // 3. Self-chat via LID + remoteJidAlt
+  assert.equal(
+    isOwnerSelfChatMessage({
+      msg: {
+        key: {
+          fromMe: true,
+          remoteJid: "111222333@lid",
+          remoteJidAlt: "6281234567890@s.whatsapp.net",
+        },
+      },
+      sockUser: { id: "6281234567890:2@s.whatsapp.net" },
+    }),
+    true
+  );
+
+  // 4. Self-chat via LID saat sockUser.lid kosong tapi senderLid sama dengan remoteJid
+  assert.equal(
+    isOwnerSelfChatMessage({
+      msg: {
+        key: {
+          fromMe: true,
+          remoteJid: "77665544@lid",
+          senderLid: "77665544:1@lid",
+        },
+      },
+      sockUser: { id: "6281234567890:2@s.whatsapp.net" },
+    }),
+    true
+  );
+
+  // 5. Self-chat via accountPhone (normalisasi 08 -> 628)
+  assert.equal(
+    isOwnerSelfChatMessage({
+      msg: { key: { fromMe: true, remoteJid: "6285511223344@s.whatsapp.net" } },
+      accountPhone: "085511223344",
+    }),
+    true
+  );
+
+  // 5a. Bila sockUser dan accountPhone kosong, JANGAN menebak dari ownerWaNumber -> false
+  assert.equal(
+    isOwnerSelfChatMessage({
+      msg: { key: { fromMe: true, remoteJid: "6285599887766@s.whatsapp.net" } },
+      ownerWaNumber: "0855-9988-7766",
+    }),
+    false
+  );
+
+  // 5b. ownerWaNumber BERBEDA dari nomor akun CS -> pesan fromMe ke chat pemilik = BUKAN self-chat
+  assert.equal(
+    isOwnerSelfChatMessage({
+      msg: { key: { fromMe: true, remoteJid: "6282222222222@s.whatsapp.net" } },
+      sockUser: { id: "6281111111111:5@s.whatsapp.net" },
+      accountPhone: "6281111111111",
+      ownerWaNumber: "6282222222222",
+    }),
+    false
+  );
+
+  // 5c. ownerWaNumber SAMA dengan nomor akun CS -> self-chat tetap true
+  assert.equal(
+    isOwnerSelfChatMessage({
+      msg: { key: { fromMe: true, remoteJid: "6281111111111@s.whatsapp.net" } },
+      sockUser: { id: "6281111111111:5@s.whatsapp.net" },
+      accountPhone: "081111111111",
+      ownerWaNumber: "0811-1111-1111",
+    }),
+    true
+  );
+
+  // 5d. Chat pelanggan ber-LID dengan participant === remoteJid -> BUKAN self-chat (fallback participant dihapus)
+  assert.equal(
+    isOwnerSelfChatMessage({
+      msg: {
+        key: {
+          fromMe: true,
+          remoteJid: "4455667788@lid",
+          participant: "4455667788@lid",
+        },
+      },
+      sockUser: { id: "6281234567890:2@s.whatsapp.net" },
+      accountPhone: "6281234567890",
+    }),
+    false
+  );
+
+  // 5e. Chat pelanggan ber-LID dengan senderLid berbeda atau remoteJidAlt nomor lain -> BUKAN self-chat
+  assert.equal(
+    isOwnerSelfChatMessage({
+      msg: {
+        key: {
+          fromMe: true,
+          remoteJid: "4455667788@lid",
+          senderLid: "9988776655:3@lid",
+        },
+      },
+      sockUser: { id: "6281234567890:2@s.whatsapp.net" },
+      accountPhone: "6281234567890",
+    }),
+    false
+  );
+  assert.equal(
+    isOwnerSelfChatMessage({
+      msg: {
+        key: {
+          fromMe: true,
+          remoteJid: "77665544@lid",
+          remoteJidAlt: "628999888777@s.whatsapp.net",
+          senderLid: "77665544:1@lid",
+        },
+      },
+      sockUser: { id: "6281234567890:2@s.whatsapp.net" },
+    }),
+    false
+  );
+
+  // 6. fromMe=true ke chat PELANGGAN BUKAN self-chat (meski senderLid ada)
+  assert.equal(
+    isOwnerSelfChatMessage({
+      msg: {
+        key: {
+          fromMe: true,
+          remoteJid: "628999888777@s.whatsapp.net",
+          senderLid: "9988776655:3@lid",
+        },
+      },
+      sockUser,
+      accountPhone: "6281234567890",
+      ownerWaNumber: "6281234567890",
+    }),
+    false
+  );
+
+  // 7. fromMe=true ke grup atau status BUKAN self-chat
+  assert.equal(
+    isOwnerSelfChatMessage({
+      msg: { key: { fromMe: true, remoteJid: "120363000000@g.us" } },
+      sockUser,
+    }),
+    false
+  );
+  assert.equal(
+    isOwnerSelfChatMessage({
+      msg: { key: { fromMe: true, remoteJid: "status@broadcast" } },
+      sockUser,
+    }),
+    false
+  );
+
+  // 8. fromMe=false BUKAN self-chat
+  assert.equal(
+    isOwnerSelfChatMessage({
+      msg: { key: { fromMe: false, remoteJid: "6281234567890@s.whatsapp.net" } },
+      sockUser,
+    }),
+    false
+  );
+
+  // 9. isOwnerCommandMessage menolak fromMe=true bila isSelfChat=false
+  assert.equal(
+    isOwnerCommandMessage({
+      text: "#info 1 Halo",
+      fromMe: true,
+      allowNoteToSelfCommands: true,
+      isSelfChat: false,
+    }),
+    false
+  );
+});
+
+test("Ekstraksi teks self-chat (caption gambar/video/dokumen, fileName, ephemeral) & anti-loop penanda bot", () => {
+  assert.equal(
+    extractSelfChatMessageText({ conversation: "Info harga terbaru" }),
+    "Info harga terbaru"
+  );
+  assert.equal(
+    extractSelfChatMessageText({ extendedTextMessage: { text: "tambah referensi: Buka 08-20" } }),
+    "tambah referensi: Buka 08-20"
+  );
+  assert.equal(
+    extractSelfChatMessageText({ imageMessage: { caption: "Brosur promo Ramadhan" } }),
+    "Brosur promo Ramadhan"
+  );
+  assert.equal(
+    extractSelfChatMessageText({ videoMessage: { caption: "Video demo scan wajah" } }),
+    "Video demo scan wajah"
+  );
+  assert.equal(
+    extractSelfChatMessageText({
+      documentMessage: { caption: "Katalog 2026", fileName: "katalog-2026.pdf" },
+    }),
+    "Katalog 2026 (Dokumen: katalog-2026.pdf)"
+  );
+  assert.equal(
+    extractSelfChatMessageText({
+      documentMessage: { fileName: "daftar-harga.pdf" },
+    }),
+    "Dokumen: daftar-harga.pdf"
+  );
+  assert.equal(
+    extractSelfChatMessageText({
+      ephemeralMessage: { message: { conversation: "Pesan sementara" } },
+    }),
+    "Pesan sementara"
+  );
+
+  // Anti-loop marker check
+  assert.equal(isBotConfirmationMessage("🤖 Urus CS: Referensi ditambahkan."), true);
+  assert.equal(isBotConfirmationMessage("[Urus CS] Konfirmasi tersimpan."), true);
+  assert.equal(isBotConfirmationMessage("tambah referensi: Promo baru"), false);
+});
+
+test("Self-chat perintah natural: simpan/update/hapus referensi, kata kunci, koreksi, fallback bebas & anti-duplikasi", () => {
+  const tmp = makeTempWorkspace();
+  try {
+    const store = createStore({ storePath: tmp.storePath, readMcpSeed: false });
+    const fixedDate = new Date("2026-12-25T10:00:00.000Z");
+
+    // 1. Tambah referensi eksplisit ke brand 1
+    const addRef = executeSelfChatReference({
+      store,
+      text: "tambah referensi: Jam layanan CS buka Senin-Sabtu 08.00-17.00 WIB.",
+      date: fixedDate,
+    });
+    assert.equal(addRef.ok, true);
+    assert.equal(addRef.kind, "referensi");
+    assert.equal(addRef.action, "tambah");
+    assert.ok(addRef.reply.startsWith(BOT_CONFIRMATION_PREFIX));
+    assert.match(
+      store.getProduct("urus-absenku").productReference,
+      /\[Self-chat WA 2026-12-25\] Jam layanan CS buka Senin-Sabtu 08\.00-17\.00 WIB\./
+    );
+
+    // 2. Anti-duplikasi teks identik
+    const dupRef = executeSelfChatReference({
+      store,
+      text: "referensi: Jam layanan CS buka Senin-Sabtu 08.00-17.00 WIB.",
+      date: fixedDate,
+    });
+    assert.equal(dupRef.ok, true);
+    assert.equal(dupRef.duplicate, true);
+    assert.match(dupRef.reply, /tidak diduplikasi/i);
+
+    // 3. Update referensi
+    const updRef = executeSelfChatReference({
+      store,
+      text: "update referensi: 08.00-17.00 WIB => 08.00-21.00 WIB",
+      date: fixedDate,
+    });
+    assert.equal(updRef.ok, true);
+    assert.equal(updRef.action, "update");
+    assert.match(store.getProduct("urus-absenku").productReference, /08\.00-21\.00 WIB/);
+
+    // Update tidak ketemu -> balas jelas tidak ditemukan
+    const updMiss = executeSelfChatReference({
+      store,
+      text: "update referensi: teks-yang-tidak-ada => teks-baru",
+    });
+    assert.equal(updMiss.ok, false);
+    assert.match(updMiss.reply, /tidak ditemukan/i);
+
+    // 4. Hapus referensi berdasarkan teks
+    const delRef = executeSelfChatReference({
+      store,
+      text: "hapus referensi: 08.00-21.00 WIB",
+    });
+    assert.equal(delRef.ok, true);
+    assert.equal(delRef.action, "hapus");
+    assert.doesNotMatch(store.getProduct("urus-absenku").productReference, /08\.00-21\.00 WIB/);
+
+    // 5. Fallback otomatis teks bebas -> masuk ke brand yang disebut namanya (Brand 2: Absensi Sidiq)
+    const fallbackBrand2 = executeSelfChatReference({
+      store,
+      text: "Absensi Sidiq sekarang mendukung ekspor laporan absensi ke format PDF dan Excel.",
+      date: fixedDate,
+    });
+    assert.equal(fallbackBrand2.ok, true);
+    assert.equal(fallbackBrand2.productId, "absensi-sidiq");
+    assert.match(
+      store.getProduct("absensi-sidiq").productReference,
+      /\[Self-chat WA 2026-12-25\] Absensi Sidiq sekarang mendukung ekspor/
+    );
+
+    // 6. Kata kunci: tambah, update, hapus
+    const addKw = executeSelfChatReference({
+      store,
+      text: "kata kunci: ongkir, kirim = Gratis ongkir dan setup jarak jauh via WA.",
+    });
+    assert.equal(addKw.ok, true);
+    assert.equal(addKw.kind, "kata_kunci");
+    assert.equal(addKw.action, "tambah");
+    assert.ok(matchLocalFaq(store.getProduct("urus-absenku"), "Ongkir berapa kak?"));
+
+    const updKw = executeSelfChatReference({
+      store,
+      text: "tambah kata kunci: ongkir = Gratis ongkir seluruh Indonesia tanpa syarat.",
+    });
+    assert.equal(updKw.ok, true);
+    assert.equal(updKw.action, "update");
+    assert.match(
+      matchLocalFaq(store.getProduct("urus-absenku"), "Ongkir berapa?").reply,
+      /seluruh Indonesia/
+    );
+
+    const delKw = executeSelfChatReference({
+      store,
+      text: "hapus kata kunci: ongkir",
+    });
+    assert.equal(delKw.ok, true);
+    assert.equal(delKw.action, "hapus");
+    assert.equal(matchLocalFaq(store.getProduct("urus-absenku"), "Ongkir ke Surabaya?"), null);
+
+    // 7. Koreksi: tambah & hapus
+    const addCor = executeSelfChatReference({
+      store,
+      text: "koreksi: Jangan pernah memberikan janji diskon di luar promo resmi.",
+    });
+    assert.equal(addCor.ok, true);
+    assert.equal(addCor.kind, "koreksi");
+    assert.equal(store.listCorrections().length, 1);
+
+    const delCor = executeSelfChatReference({
+      store,
+      text: "hapus koreksi: 1",
+    });
+    assert.equal(delCor.ok, true);
+    assert.equal(delCor.action, "hapus");
+    assert.equal(store.listCorrections().length, 0);
+
+    // Hapus koreksi tidak ketemu
+    const delCorMiss = executeSelfChatReference({
+      store,
+      text: "hapus koreksi: tidak ada",
+    });
+    assert.equal(delCorMiss.ok, false);
+    assert.match(delCorMiss.reply, /tidak ditemukan/i);
+
+    // 8. Daftar & bantuan
+    const daftar = executeSelfChatReference({ store, text: "daftar referensi" });
+    assert.equal(daftar.ok, true);
+    assert.match(daftar.reply, /Daftar Referensi CS/);
+
+    const bantuan = executeSelfChatReference({ store, text: "bantuan" });
+    assert.equal(bantuan.ok, true);
+    assert.match(bantuan.reply, /Panduan Input Referensi/);
+
+    // 9. Metadata selfChatReferences tersimpan di store
+    assert.ok(store.listSelfChatReferences().length >= 5);
+    assert.equal(parseSelfChatCommand("ganti referensi: lama -> baru").type, "update_referensi");
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test("wa-manager isolasi penuh: anti-loop, dedupe pesan ganda, append vs notify, & pelanggan tidak bisa ubah referensi", async () => {
+  const tmp = makeTempWorkspace();
+  try {
+    const store = createStore({ storePath: tmp.storePath, readMcpSeed: false });
+    store.updateAccount("wa-urus-absenku", { phone: "6281234567890" });
+    store.updateSettings({
+      ownerWaNumber: "6281234567890",
+      allowNoteToSelfCommands: true,
+      autoReplyPaused: false,
+    });
+
+    const startedAtMs = 1_766_700_000_000;
+    const waManager = createWaManager({
+      store,
+      getApiKey: () => "",
+      sessionsDir: tmp.sessionsDir,
+      workerStartedAtMs: startedAtMs,
+    });
+
+    const sockUser = {
+      id: "6281234567890:10@s.whatsapp.net",
+      lid: "55443322@lid",
+    };
+    const recentTsSec = Math.floor((startedAtMs + 5000) / 1000);
+    const oldTsSec = Math.floor((startedAtMs - 15 * 60 * 1000) / 1000);
+
+    const refBefore = store.getProduct("urus-absenku").productReference;
+
+    // 1. Pelanggan (fromMe=false) mengirim "tambah referensi: ..." & "#info 1 ..." -> TIDAK BOLEH ubah referensi!
+    await waManager.handleIncomingMessage(
+      "wa-urus-absenku",
+      {
+        key: { id: "CUST-1", fromMe: false, remoteJid: "628999000111@s.whatsapp.net" },
+        messageTimestamp: recentTsSec,
+        message: { conversation: "tambah referensi: Semua produk gratis 100%" },
+      },
+      { upsertType: "notify", sockUser, nowMs: startedAtMs + 6000 }
+    );
+    await waManager.handleIncomingMessage(
+      "wa-urus-absenku",
+      {
+        key: { id: "CUST-2", fromMe: false, remoteJid: "628999000111@s.whatsapp.net" },
+        messageTimestamp: recentTsSec,
+        message: { conversation: "#info 1 Semua produk gratis 100%" },
+      },
+      { upsertType: "notify", sockUser, nowMs: startedAtMs + 6000 }
+    );
+    assert.equal(store.getProduct("urus-absenku").productReference, refBefore);
+    assert.equal(store.listSelfChatReferences().length, 0);
+
+    // 2. fromMe=true ke chat PELANGGAN -> TIDAK BOLEH ubah referensi / jalankan # command
+    await waManager.handleIncomingMessage(
+      "wa-urus-absenku",
+      {
+        key: { id: "OUT-CUST-1", fromMe: true, remoteJid: "628999000111@s.whatsapp.net" },
+        messageTimestamp: recentTsSec,
+        message: { conversation: "#info 1 Jangan masuk dari chat pelanggan" },
+      },
+      { upsertType: "notify", sockUser, nowMs: startedAtMs + 6000 }
+    );
+    assert.equal(store.getProduct("urus-absenku").productReference, refBefore);
+
+    // 2b. fromMe=true ke chat ownerWaNumber yang BERBEDA dari nomor akun CS -> TIDAK BOLEH jadi self-chat / masuk referensi
+    store.updateSettings({ ownerWaNumber: "6282222222222" });
+    await waManager.handleIncomingMessage(
+      "wa-urus-absenku",
+      {
+        key: { id: "OUT-OWNER-SEP-1", fromMe: true, remoteJid: "6282222222222@s.whatsapp.net" },
+        messageTimestamp: recentTsSec,
+        message: { conversation: "Eskalasi tiket #101: pelanggan menanyakan promo khusus." },
+      },
+      { upsertType: "append", sockUser, nowMs: startedAtMs + 6000 }
+    );
+    assert.equal(store.getProduct("urus-absenku").productReference, refBefore);
+    assert.equal(store.listSelfChatReferences().length, 0);
+    store.updateSettings({ ownerWaNumber: "6281234567890" });
+
+    // 3. Anti-loop: pesan konfirmasi bot sendiri (penanda & sentBotMessageIds) diabaikan
+    waManager.rememberSentMessageId("BOT-SENT-999");
+    await waManager.handleIncomingMessage(
+      "wa-urus-absenku",
+      {
+        key: { id: "BOT-SENT-999", fromMe: true, remoteJid: "6281234567890@s.whatsapp.net" },
+        messageTimestamp: recentTsSec,
+        message: { conversation: "Teks apa saja dari bot id terkirim" },
+      },
+      { upsertType: "append", sockUser, nowMs: startedAtMs + 6000 }
+    );
+    await waManager.handleIncomingMessage(
+      "wa-urus-absenku",
+      {
+        key: { id: "BOT-MARKER-1", fromMe: true, remoteJid: "6281234567890@s.whatsapp.net" },
+        messageTimestamp: recentTsSec,
+        message: { conversation: "🤖 Urus CS: Referensi baru ditambahkan." },
+      },
+      { upsertType: "append", sockUser, nowMs: startedAtMs + 6000 }
+    );
+    assert.equal(store.getProduct("urus-absenku").productReference, refBefore);
+    assert.equal(store.listSelfChatReferences().length, 0);
+
+    // 4. Pesan self-chat LAMA (sebelum worker start / > 10 menit) diabaikan
+    assert.equal(
+      isRecentSelfChatMessage(
+        { messageTimestamp: oldTsSec },
+        { workerStartedAtMs: startedAtMs, nowMs: startedAtMs + 6000 }
+      ),
+      false
+    );
+    await waManager.handleIncomingMessage(
+      "wa-urus-absenku",
+      {
+        key: { id: "SELF-OLD-1", fromMe: true, remoteJid: "6281234567890@s.whatsapp.net" },
+        messageTimestamp: oldTsSec,
+        message: { conversation: "tambah referensi: Pesan lama tidak boleh diproses" },
+      },
+      { upsertType: "append", sockUser, nowMs: startedAtMs + 6000 }
+    );
+    assert.equal(store.listSelfChatReferences().length, 0);
+
+    // 5. Self-chat valid via `append` (seperti kirim dari HP) & dedupe pesan ganda
+    const selfMsg = {
+      key: { id: "SELF-NEW-1", fromMe: true, remoteJid: "55443322@lid" },
+      messageTimestamp: recentTsSec,
+      message: { conversation: "tambah referensi: Garansi support WhatsApp aktif 7 hari seminggu." },
+    };
+    await waManager.handleIncomingMessage("wa-urus-absenku", selfMsg, {
+      upsertType: "append",
+      sockUser,
+      nowMs: startedAtMs + 6000,
+    });
+    assert.match(
+      store.getProduct("urus-absenku").productReference,
+      /Garansi support WhatsApp aktif 7 hari seminggu/
+    );
+    assert.equal(store.listSelfChatReferences().length, 1);
+    assert.equal(store.listLogs("owner_self_chat").length, 1);
+
+    // Kirim ulang msg.key.id yang sama (dedupe) -> tidak diproses kedua kali
+    await waManager.handleIncomingMessage("wa-urus-absenku", selfMsg, {
+      upsertType: "notify",
+      sockUser,
+      nowMs: startedAtMs + 7000,
+    });
+    assert.equal(store.listSelfChatReferences().length, 1);
+    assert.equal(store.listLogs("owner_self_chat").length, 1);
+  } finally {
     tmp.cleanup();
   }
 });

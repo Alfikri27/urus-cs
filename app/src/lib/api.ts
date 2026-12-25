@@ -7,6 +7,8 @@ import type {
   ProductFaq,
   ProductProfile,
   ReplyLog,
+  SelfChatReferenceItem,
+  SelfChatSimulateResponse,
   SimulationResult,
   SubscriptionInfo,
   WaAccount,
@@ -116,6 +118,25 @@ export const workerApi = {
     }
   ) =>
     requestJson<OwnerCommandResponse>(baseUrl, "/api/owner-command", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getSelfChatReferences: (baseUrl: string) =>
+    requestJson<{ ok: boolean; references: SelfChatReferenceItem[] }>(
+      baseUrl,
+      "/api/self-chat-references"
+    ),
+
+  simulateSelfChatReference: (
+    baseUrl: string,
+    payload: {
+      text: string;
+      productId?: string;
+      quotedText?: string;
+    }
+  ) =>
+    requestJson<SelfChatSimulateResponse>(baseUrl, "/api/self-chat-references/simulate", {
       method: "POST",
       body: JSON.stringify(payload),
     }),

@@ -120,6 +120,21 @@ export default function SimulatorSection({
 
   const ownerPresets = [
     {
+      label: "Self-Chat: Tambah Referensi",
+      cmd: "tambah referensi: Jam operasional CS Senin-Sabtu 08.00-20.00 WIB.",
+      quoted: "",
+    },
+    {
+      label: "Self-Chat: Kata Kunci",
+      cmd: "kata kunci: ongkir, kirim = Gratis ongkir dan setup jarak jauh via WA.",
+      quoted: "",
+    },
+    {
+      label: "Self-Chat: Daftar Referensi",
+      cmd: "daftar referensi",
+      quoted: "",
+    },
+    {
       label: "#kata (Tambah FAQ)",
       cmd: "#kata garansi = Garansi pendampingan setup via WA sampai aplikasi lancar dipakai ya Kak.",
       quoted: "",
@@ -599,7 +614,7 @@ export default function SimulatorSection({
                     type="text"
                     value={ownerInput}
                     onChange={(e) => setOwnerInput(e.target.value)}
-                    placeholder="Contoh: #kata ongkir = Gratis ongkir area kota"
+                    placeholder="Contoh: tambah referensi: Buka 08-20 WIB atau #kata ongkir = Gratis ongkir"
                     className="min-w-0 flex-1 rounded-xl border border-cream-200 bg-cream-50 px-3.5 py-2.5 font-mono text-xs text-cocoa-900 outline-none focus:border-caramel-500 focus:bg-white sm:text-sm"
                   />
                   <button

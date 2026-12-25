@@ -13,6 +13,10 @@ import {
   processCustomerMessage,
 } from "./ai-engine.mjs";
 import { executeOwnerCommand } from "./owner-commands.mjs";
+import {
+  executeSelfChatReference,
+  formatBotConfirmation,
+} from "./self-chat-reference.mjs";
 import { createWaManager } from "./wa-manager.mjs";
 
 const DEFAULT_PORT = Number(process.env.PORT || 3892);
@@ -179,6 +183,99 @@ export function createServer(options = {}) {
           }
           return sendJson(res, 200, { ok: true });
         }
+      }
+
+      // Self-Chat References (Metadata + Local Simulator without sending WA)
+      if (method === "GET" && pathname === "/api/self-chat-references") {
+        const limitParam = Number(url.searchParams.get("limit") || 0);
+        return sendJson(res, 200, {
+          ok: true,
+          references: store.listSelfChatReferences(limitParam > 0 ? limitParam : undefined),
+        });
+      }
+
+      if (method === "POST" && pathname === "/api/self-chat-references/simulate") {
+        const body = await readJsonBody(req);
+        const inputText = String(body.text ?? body.message ?? body.command ?? "").trim();
+        if (!inputText) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: "Teks pesan self-chat wajib diisi.",
+          });
+        }
+
+        const productId = String(body.productId || "");
+        const quotedText = String(body.quotedText || "");
+
+        let result;
+        if (inputText.startsWith("#")) {
+          const cmdRes = executeOwnerCommand({
+            store,
+            text: inputText,
+            quotedText,
+            productId,
+          });
+          const confirmReply = formatBotConfirmation(cmdRes.reply || "(Perintah owner diproses)");
+          let meta = null;
+          if (cmdRes.ok && ["info", "kata", "koreksi"].includes(cmdRes.commandType)) {
+            const kindMap = { info: "referensi", kata: "kata_kunci", koreksi: "koreksi" };
+            meta = store.addSelfChatReference({
+              productId: productId || store.listProducts()[0]?.id || "",
+              productName: store.getProduct(productId || store.listProducts()[0]?.id || "")?.name || "",
+              kind: kindMap[cmdRes.commandType],
+              action: "tambah",
+              text: inputText.slice(0, 240),
+            });
+          }
+          result = {
+            ok: cmdRes.ok,
+            handled: cmdRes.handled,
+            kind: ["info", "kata", "koreksi"].includes(cmdRes.commandType)
+              ? { info: "referensi", kata: "kata_kunci", koreksi: "koreksi" }[cmdRes.commandType]
+              : null,
+            action: cmdRes.commandType,
+            reply: confirmReply,
+            reference: meta,
+          };
+        } else {
+          result = executeSelfChatReference({
+            store,
+            text: inputText,
+            quotedText,
+            productId,
+          });
+        }
+
+        if (result.handled) {
+          store.addLog({
+            accountId: "simulator-self-chat",
+            productId: result.productId || productId || store.listProducts()[0]?.id || "",
+            customerName: "Pemilik (Self-Chat WA)",
+            customerMessage: inputText,
+            replyMessage: result.reply || "(Referensi self-chat diproses)",
+            source: "owner_self_chat",
+            replyType: "owner_command",
+            reason: `Simulasi Self-chat WA (${result.kind || "umum"}/${result.action || "proses"})`,
+          });
+        }
+
+        return sendJson(res, 200, {
+          ok: result.ok,
+          handled: result.handled,
+          kind: result.kind,
+          action: result.action,
+          reply: result.reply,
+          reference: result.reference || null,
+          references: store.listSelfChatReferences(),
+          state: {
+            subscription: store.getSubscription(),
+            settings: store.getSettings(),
+            accounts: store.listAccounts(),
+            products: store.listProducts(),
+            corrections: store.listCorrections(),
+            selfChatReferences: store.listSelfChatReferences(),
+          },
+        });
       }
 
       // Owner WA Command Executor (Real store mutation + snapshot return)

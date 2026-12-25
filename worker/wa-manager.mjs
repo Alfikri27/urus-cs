@@ -10,6 +10,14 @@ import QRCode from "qrcode";
 import pino from "pino";
 import { handleOwnerMessage, processCustomerMessage } from "./ai-engine.mjs";
 import { executeOwnerCommand, isOwnerCommandMessage } from "./owner-commands.mjs";
+import {
+  executeSelfChatReference,
+  extractSelfChatMessageText,
+  formatBotConfirmation,
+  isBotConfirmationMessage,
+  isOwnerSelfChatMessage,
+  isRecentSelfChatMessage,
+} from "./self-chat-reference.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_SESSIONS_DIR = path.resolve(__dirname, "sessions");
@@ -39,15 +47,7 @@ function jidToPhone(jid) {
 }
 
 function extractMessageText(message) {
-  if (!message) return "";
-  if (message.conversation) return message.conversation;
-  if (message.extendedTextMessage?.text) return message.extendedTextMessage.text;
-  if (message.imageMessage?.caption) return message.imageMessage.caption;
-  if (message.videoMessage?.caption) return message.videoMessage.caption;
-  if (message.buttonsResponseMessage?.selectedDisplayText) {
-    return message.buttonsResponseMessage.selectedDisplayText;
-  }
-  return "";
+  return extractSelfChatMessageText(message);
 }
 
 function extractQuotedContext(message) {
@@ -60,11 +60,39 @@ function extractQuotedContext(message) {
   };
 }
 
-export function createWaManager({ store, getApiKey, sessionsDir = DEFAULT_SESSIONS_DIR }) {
+export function createWaManager({
+  store,
+  getApiKey,
+  sessionsDir = DEFAULT_SESSIONS_DIR,
+  workerStartedAtMs = Date.now(),
+}) {
   const sockets = new Map();
   const chatHistories = new Map();
   const sentBotMessageIds = new Set();
+  const processedSelfChatIds = new Set();
   const logger = pino({ level: "silent" });
+
+  function hasProcessedSelfChat(msgId) {
+    if (!msgId) return false;
+    if (processedSelfChatIds.has(msgId)) return true;
+    if (typeof store.hasProcessedSelfChatId === "function" && store.hasProcessedSelfChatId(msgId)) {
+      processedSelfChatIds.add(msgId);
+      return true;
+    }
+    return false;
+  }
+
+  function markProcessedSelfChat(msgId) {
+    if (!msgId) return;
+    processedSelfChatIds.add(msgId);
+    if (processedSelfChatIds.size > 500) {
+      const oldest = processedSelfChatIds.values().next().value;
+      if (oldest) processedSelfChatIds.delete(oldest);
+    }
+    if (typeof store.markProcessedSelfChatId === "function") {
+      store.markProcessedSelfChatId(msgId);
+    }
+  }
 
   function getAccountSessionPath(accountId) {
     const sub = typeof store.getSubscription === "function" ? store.getSubscription() : null;
@@ -210,10 +238,10 @@ export function createWaManager({ store, getApiKey, sessionsDir = DEFAULT_SESSIO
       });
 
       sock.ev.on("messages.upsert", async ({ messages, type }) => {
-        if (type !== "notify" || !Array.isArray(messages)) return;
+        if ((type !== "notify" && type !== "append") || !Array.isArray(messages)) return;
         for (const msg of messages) {
           try {
-            await handleIncomingMessage(accountId, msg);
+            await handleIncomingMessage(accountId, msg, { upsertType: type });
           } catch (err) {
             store.updateAccount(accountId, {
               lastError: `Error memproses pesan: ${err?.message || "unknown"}`,
@@ -234,7 +262,8 @@ export function createWaManager({ store, getApiKey, sessionsDir = DEFAULT_SESSIO
     }
   }
 
-  async function handleIncomingMessage(accountId, msg) {
+  async function handleIncomingMessage(accountId, msg, options = {}) {
+    const upsertType = options.upsertType || "notify";
     if (!msg?.message) return;
     if (msg.key?.id && sentBotMessageIds.has(msg.key.id)) return;
 
@@ -252,21 +281,162 @@ export function createWaManager({ store, getApiKey, sessionsDir = DEFAULT_SESSIO
     const ownerPhone = normalizePhone(settings.ownerWaNumber);
     const fromMe = Boolean(msg.key?.fromMe);
     const { quotedMessageId, quotedText } = extractQuotedContext(msg.message);
+    const sockUser = options.sockUser || sockets.get(accountId)?.user || null;
+    const isSelfChat = isOwnerSelfChatMessage({
+      msg,
+      sockUser,
+      accountPhone: currentAccount.phone,
+      ownerWaNumber: settings.ownerWaNumber,
+    });
 
-    // 1. Owner `#` commands (from Owner WA OR Note-to-Self `fromMe` when enabled)
+    // Anti-loop: never process bot's own confirmation messages
+    if (fromMe && isBotConfirmationMessage(text)) return;
+
+    // Messages arriving via `append` are ONLY allowed for owner self-chat (never customers)
+    if (upsertType === "append" && (!fromMe || !isSelfChat)) return;
+
+    // Outgoing messages to OTHER chats (customers) are NEVER self-chat and must be ignored
+    if (fromMe && !isSelfChat) return;
+
+    // 1. Owner Self-Chat (fromMe === true AND verified own identity)
+    if (fromMe && isSelfChat) {
+      if (settings.allowNoteToSelfCommands === false) return;
+
+      // Filter stale self-chat messages (older than worker start or > ~10 min)
+      if (
+        !isRecentSelfChatMessage(msg, {
+          workerStartedAtMs: options.workerStartedAtMs ?? workerStartedAtMs,
+          nowMs: options.nowMs ?? Date.now(),
+        })
+      ) {
+        return;
+      }
+
+      // Dedupe by msg.key.id
+      const msgId = msg.key?.id || "";
+      if (msgId && hasProcessedSelfChat(msgId)) return;
+      if (msgId) markProcessedSelfChat(msgId);
+
+      store.updateAccount(accountId, { lastActiveAt: new Date().toISOString() });
+      const replyTarget = remoteJid || sockUser?.id || "";
+
+      // 1a. Legacy `#` commands in self-chat
+      if (text.startsWith("#")) {
+        if (/^#tambah-faq\b/i.test(text)) {
+          const legacyRes = handleOwnerMessage({
+            store,
+            text,
+            quotedMessageId,
+            quotedText,
+          });
+          if (legacyRes.handled && legacyRes.ownerConfirmation) {
+            const confirmMsg = formatBotConfirmation(legacyRes.ownerConfirmation);
+            if (replyTarget) {
+              await sendText(accountId, replyTarget, confirmMsg);
+            }
+            store.addLog({
+              accountId,
+              productId: currentAccount.productId,
+              customerName: "Pemilik (Self-Chat WA)",
+              customerMessage: text,
+              replyMessage: confirmMsg,
+              source: "owner_command",
+              replyType: "owner_command",
+              reason: "Perintah WA Pemilik (#tambah-faq)",
+            });
+          }
+          return;
+        }
+
+        const cmdResult = executeOwnerCommand({
+          store,
+          text,
+          quotedText,
+          productId: currentAccount.productId,
+        });
+
+        if (cmdResult.handled) {
+          const confirmMsg = formatBotConfirmation(
+            cmdResult.reply || "(Perintah owner diproses)"
+          );
+          if (confirmMsg && replyTarget) {
+            await sendText(accountId, replyTarget, confirmMsg);
+          }
+          if (
+            cmdResult.ok &&
+            typeof store.addSelfChatReference === "function" &&
+            ["info", "kata", "koreksi"].includes(cmdResult.commandType)
+          ) {
+            const kindMap = {
+              info: "referensi",
+              kata: "kata_kunci",
+              koreksi: "koreksi",
+            };
+            store.addSelfChatReference({
+              productId: currentAccount.productId,
+              productName:
+                store.getProduct(currentAccount.productId)?.name || "",
+              kind: kindMap[cmdResult.commandType],
+              action: "tambah",
+              text: text.slice(0, 240),
+            });
+          }
+          store.addLog({
+            accountId,
+            productId: currentAccount.productId,
+            customerName: "Pemilik (Self-Chat WA)",
+            customerMessage: text,
+            replyMessage: confirmMsg,
+            source: "owner_command",
+            replyType: "owner_command",
+            reason: `Perintah WA Pemilik (#${cmdResult.commandType})`,
+          });
+        }
+        return;
+      }
+
+      // 1b. Natural Indonesian self-chat commands & automatic reference fallback
+      const selfRes = executeSelfChatReference({
+        store,
+        text,
+        quotedText,
+        productId: currentAccount.productId,
+      });
+
+      if (selfRes.handled) {
+        const confirmMsg = formatBotConfirmation(
+          selfRes.reply || "Referensi diproses."
+        );
+        if (confirmMsg && replyTarget) {
+          await sendText(accountId, replyTarget, confirmMsg);
+        }
+        store.addLog({
+          accountId,
+          productId: selfRes.productId || currentAccount.productId,
+          customerName: "Pemilik (Self-Chat WA)",
+          customerMessage: text,
+          replyMessage: confirmMsg,
+          source: "owner_self_chat",
+          replyType: "owner_command",
+          reason: `Self-chat WA Pemilik (${selfRes.kind || "umum"}/${selfRes.action || "proses"})`,
+        });
+      }
+      return;
+    }
+
+    // 2. Owner `#` commands from external ownerWaNumber (fromMe === false)
     if (
       isOwnerCommandMessage({
         text,
         senderPhone,
         ownerWaNumber: settings.ownerWaNumber,
-        fromMe,
+        fromMe: false,
         allowNoteToSelfCommands: settings.allowNoteToSelfCommands !== false,
+        isSelfChat: false,
       })
     ) {
       store.updateAccount(accountId, { lastActiveAt: new Date().toISOString() });
-      const replyTarget = fromMe
-        ? remoteJid || sockets.get(accountId)?.user?.id || ""
-        : remoteJid;
+      const replyTarget = remoteJid;
 
       // Preserve backward compatibility for `#tambah-faq`
       if (/^#tambah-faq\b/i.test(text)) {
@@ -281,7 +451,7 @@ export function createWaManager({ store, getApiKey, sessionsDir = DEFAULT_SESSIO
           store.addLog({
             accountId,
             productId: currentAccount.productId,
-            customerName: fromMe ? "Pemilik (Note-to-Self)" : "Pemilik WA",
+            customerName: "Pemilik WA",
             customerMessage: text,
             replyMessage: legacyRes.ownerConfirmation,
             source: "owner_command",
@@ -306,7 +476,7 @@ export function createWaManager({ store, getApiKey, sessionsDir = DEFAULT_SESSIO
         store.addLog({
           accountId,
           productId: currentAccount.productId,
-          customerName: fromMe ? "Pemilik (Note-to-Self)" : "Pemilik WA",
+          customerName: "Pemilik WA",
           customerMessage: text,
           replyMessage: cmdResult.reply || "(Perintah owner diproses)",
           source: "owner_command",
@@ -316,9 +486,6 @@ export function createWaManager({ store, getApiKey, sessionsDir = DEFAULT_SESSIO
       }
       return;
     }
-
-    // Ignore all other outgoing messages from bot/own phone
-    if (fromMe) return;
 
     store.updateAccount(accountId, { lastActiveAt: new Date().toISOString() });
 
@@ -420,6 +587,8 @@ export function createWaManager({ store, getApiKey, sessionsDir = DEFAULT_SESSIO
     sendText,
     shutdownAll,
     getAccountSessionPath,
+    handleIncomingMessage,
+    rememberSentMessageId,
     isConnected: (accountId) => sockets.has(accountId),
   };
 }

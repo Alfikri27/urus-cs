@@ -6,6 +6,7 @@ import {
   BookOpen,
   Crown,
   Edit3,
+  MessageSquarePlus,
   Plus,
   Save,
   Search,
@@ -19,6 +20,7 @@ import type {
   CorrectionRule,
   ProductFaq,
   ProductProfile,
+  SelfChatReferenceItem,
   SubscriptionInfo,
 } from "@/lib/types";
 import { formatShortTime } from "@/lib/cs-utils";
@@ -29,6 +31,8 @@ interface ProductsSectionProps {
   accountCount: number;
   products: ProductProfile[];
   corrections: CorrectionRule[];
+  selfChatReferences: SelfChatReferenceItem[];
+  workerOnline: boolean;
   requestConfirm: (req: ConfirmRequest) => void;
   onCreateProduct: (payload: {
     name: string;
@@ -62,6 +66,8 @@ export default function ProductsSection({
   accountCount,
   products,
   corrections,
+  selfChatReferences,
+  workerOnline,
   requestConfirm,
   onCreateProduct,
   onUpdateProduct,
@@ -939,6 +945,82 @@ export default function ProductsSection({
                     Konteks di-reply: &ldquo;{item.quotedContext}&rdquo;
                   </p>
                 )}
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Referensi dari Self-Chat WA Pemilik */}
+      <section className="space-y-3 rounded-2xl border border-cream-200 bg-white p-5 shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-cream-100 text-caramel-600">
+              <MessageSquarePlus className="h-4 w-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-cocoa-900">
+                Referensi dari Self-Chat WhatsApp Pemilik ({selfChatReferences.length})
+              </h3>
+              <p className="text-xs text-cocoa-600">
+                Kirim bahan ke nomor WA Anda sendiri (chat ke diri sendiri) untuk menambah atau
+                memperbarui referensi brand di atas secara otomatis.
+              </p>
+            </div>
+          </div>
+          {!workerOnline && (
+            <span className="rounded-full bg-cream-100 px-2.5 py-0.5 text-[11px] font-medium text-cocoa-700">
+              Data Pratinjau
+            </span>
+          )}
+        </div>
+
+        {selfChatReferences.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-cream-200 py-5 text-center text-xs text-cocoa-600">
+            Belum ada pembaruan referensi dari self-chat WA pemilik.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+            {selfChatReferences.slice(0, 6).map((ref) => (
+              <article
+                key={ref.id}
+                className="rounded-xl border border-cream-200 bg-cream-50/70 p-3 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="rounded-full bg-cocoa-800 px-2 py-0.5 text-[10px] font-semibold text-cream-50">
+                      {ref.kind === "referensi"
+                        ? "Referensi"
+                        : ref.kind === "kata_kunci"
+                        ? "Kata Kunci"
+                        : "Koreksi"}
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        ref.action === "hapus"
+                          ? "bg-red-100 text-red-800"
+                          : ref.action === "update"
+                          ? "bg-amber-100 text-amber-900"
+                          : "bg-emerald-100 text-emerald-800"
+                      }`}
+                    >
+                      {ref.action === "hapus"
+                        ? "Hapus"
+                        : ref.action === "update"
+                        ? "Update"
+                        : "Tambah"}
+                    </span>
+                    {ref.productName && (
+                      <span className="max-w-[150px] truncate text-[11px] font-medium text-cocoa-700">
+                        {ref.productName}
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[11px] text-cocoa-600">
+                    {formatShortTime(ref.createdAt)}
+                  </span>
+                </div>
+                <p className="mt-1.5 break-words leading-relaxed text-cocoa-900">{ref.text}</p>
               </article>
             ))}
           </div>

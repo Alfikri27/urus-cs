@@ -336,6 +336,8 @@ export function buildInitialSeed(options = {}) {
     accounts,
     products,
     corrections: [],
+    selfChatReferences: [],
+    processedSelfChatIds: [],
     settings: { ...DEFAULT_SETTINGS },
     tickets: [],
     logs: [],
@@ -398,6 +400,12 @@ export function createStore(options = {}) {
       accounts: Array.isArray(data.accounts) ? data.accounts : [],
       products: Array.isArray(data.products) ? data.products : [],
       corrections: Array.isArray(data.corrections) ? data.corrections : [],
+      selfChatReferences: Array.isArray(data.selfChatReferences)
+        ? data.selfChatReferences.slice(0, 200)
+        : [],
+      processedSelfChatIds: Array.isArray(data.processedSelfChatIds)
+        ? data.processedSelfChatIds.filter((id) => typeof id === "string" && id.trim()).slice(-300)
+        : [],
       settings: {
         ...DEFAULT_SETTINGS,
         ...(data.settings && typeof data.settings === "object" ? data.settings : {}),
@@ -956,6 +964,57 @@ export function createStore(options = {}) {
     return true;
   }
 
+  // Self-Chat Reference Metadata & Dedupe IDs
+  function listSelfChatReferences(limit) {
+    if (typeof limit === "number" && limit > 0) {
+      return state.selfChatReferences.slice(0, limit);
+    }
+    return state.selfChatReferences;
+  }
+
+  function addSelfChatReference(input = {}) {
+    const validKind = ["referensi", "kata_kunci", "koreksi"].includes(input.kind)
+      ? input.kind
+      : "referensi";
+    const validAction = ["tambah", "update", "hapus"].includes(input.action)
+      ? input.action
+      : "tambah";
+    const item = {
+      id: input.id ? slugify(input.id, "scr") : makeId("scr"),
+      productId: String(input.productId || ""),
+      productName: String(input.productName || ""),
+      kind: validKind,
+      action: validAction,
+      text: String(input.text || "").trim().slice(0, 300),
+      createdAt: input.createdAt || nowIso(),
+    };
+    state.selfChatReferences.unshift(item);
+    if (state.selfChatReferences.length > 200) {
+      state.selfChatReferences.length = 200;
+    }
+    save();
+    return item;
+  }
+
+  function hasProcessedSelfChatId(msgId) {
+    const key = String(msgId || "").trim();
+    if (!key) return false;
+    return state.processedSelfChatIds.includes(key);
+  }
+
+  function markProcessedSelfChatId(msgId) {
+    const key = String(msgId || "").trim();
+    if (!key) return false;
+    if (!state.processedSelfChatIds.includes(key)) {
+      state.processedSelfChatIds.push(key);
+      if (state.processedSelfChatIds.length > 300) {
+        state.processedSelfChatIds.splice(0, state.processedSelfChatIds.length - 300);
+      }
+      save();
+    }
+    return true;
+  }
+
   return {
     storePath,
     getState,
@@ -996,5 +1055,9 @@ export function createStore(options = {}) {
     listLogs,
     addLog,
     clearLogs,
+    listSelfChatReferences,
+    addSelfChatReference,
+    hasProcessedSelfChatId,
+    markProcessedSelfChatId,
   };
 }

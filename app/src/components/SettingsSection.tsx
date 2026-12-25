@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Crown,
   KeyRound,
+  MessageSquarePlus,
   Plug,
   Save,
   Server,
@@ -18,9 +19,10 @@ import type {
   ConfirmRequest,
   CsSettings,
   LicenseStatus,
+  SelfChatReferenceItem,
   SubscriptionInfo,
 } from "@/lib/types";
-import { validateWaNumber } from "@/lib/cs-utils";
+import { formatShortTime, validateWaNumber } from "@/lib/cs-utils";
 import SubscriptionMeter from "./SubscriptionMeter";
 
 interface SettingsSectionProps {
@@ -28,6 +30,7 @@ interface SettingsSectionProps {
   accountCount: number;
   productCount: number;
   settings: CsSettings;
+  selfChatReferences: SelfChatReferenceItem[];
   hasGeminiKey: boolean;
   workerUrl: string;
   workerOnline: boolean;
@@ -44,6 +47,7 @@ export default function SettingsSection({
   accountCount,
   productCount,
   settings,
+  selfChatReferences,
   hasGeminiKey,
   workerUrl,
   workerOnline,
@@ -217,6 +221,151 @@ export default function SettingsSection({
         productCount={productCount}
       />
 
+      {/* Input Referensi via WhatsApp Pemilik (Self-Chat) */}
+      <section className="space-y-4 rounded-2xl border border-sand-300/80 bg-white p-5 shadow-2xs">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-cocoa-800 text-gold-400">
+              <MessageSquarePlus className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold text-cocoa-900 sm:text-base">
+                Input Referensi via WhatsApp Pemilik
+              </h2>
+              <p className="mt-0.5 text-xs leading-relaxed text-cocoa-600">
+                Pemilik cukup kirim chat atau bahan informasi ke{" "}
+                <strong className="text-cocoa-900">nomor WhatsApp Anda sendiri</strong> (chat ke
+                diri sendiri / <em>Message Yourself</em>) untuk menambah, memperbarui, atau
+                menghapus referensi CS secara langsung. Chat pelanggan dan chat keluar ke pelanggan
+                tidak pernah dapat mengubah referensi.
+              </p>
+            </div>
+          </div>
+          <span
+            className={`inline-flex shrink-0 items-center rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+              allowNoteToSelf
+                ? "bg-emerald-100 text-emerald-800"
+                : "bg-amber-100 text-amber-900"
+            }`}
+          >
+            {allowNoteToSelf ? "Self-Chat Aktif" : "Self-Chat Nonaktif"}
+          </span>
+        </div>
+
+        {/* Contoh format perintah */}
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+          {[
+            {
+              title: "Teks Bebas (Otomatis)",
+              example: "Promo akhir bulan gratis instalasi untuk 2 cabang.",
+              note: "Otomatis masuk ke referensi brand yang disebut atau brand #1.",
+            },
+            {
+              title: "Tambah Referensi",
+              example: "tambah referensi 2: Support ekspor laporan Excel & PDF.",
+              note: "Bisa juga pakai referensi: atau info:.",
+            },
+            {
+              title: "Update Referensi",
+              example: "update referensi: 08.00-17.00 => 08.00-20.00",
+              note: "Ganti bagian teks referensi lama dengan yang baru.",
+            },
+            {
+              title: "Hapus Referensi",
+              example: "hapus referensi: promo akhir bulan",
+              note: "Hapus berdasarkan potongan teks atau nomor baris.",
+            },
+            {
+              title: "Kata Kunci Instan (Rp 0)",
+              example: "kata kunci: ongkir, kirim = Gratis ongkir via WA.",
+              note: "Hapus dengan: hapus kata kunci: ongkir.",
+            },
+            {
+              title: "Aturan Koreksi Gemini",
+              example: "koreksi: Selalu tawarkan demo gratis terlebih dahulu.",
+              note: "Hapus dengan: hapus koreksi: 1. Perintah # lama tetap aktif.",
+            },
+          ].map((item) => (
+            <div
+              key={item.title}
+              className="rounded-xl border border-cream-200 bg-cream-50/80 p-3 text-xs"
+            >
+              <p className="font-semibold text-cocoa-900">{item.title}</p>
+              <p className="mt-1 break-words rounded-lg bg-white px-2.5 py-1.5 font-mono text-[11px] text-cocoa-800 ring-1 ring-cream-200">
+                {item.example}
+              </p>
+              <p className="mt-1.5 text-[11px] text-cocoa-600">{item.note}</p>
+            </div>
+          ))}
+        </div>
+
+        {/* Daftar Referensi dari Self-Chat WA Pemilik */}
+        <div className="space-y-2.5 border-t border-cream-100 pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-cocoa-800">
+              Riwayat Referensi dari Self-Chat WA ({selfChatReferences.length})
+            </h3>
+            {!workerOnline && (
+              <span className="rounded-full bg-cream-100 px-2.5 py-0.5 text-[11px] font-medium text-cocoa-700">
+                Data Pratinjau · Worker Offline
+              </span>
+            )}
+          </div>
+
+          {selfChatReferences.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-cream-200 bg-cream-50/50 py-6 text-center text-xs text-cocoa-600">
+              Belum ada referensi yang masuk dari self-chat WA pemilik. Kirim pesan ke nomor WA Anda
+              sendiri untuk mulai menambahkan referensi.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+              {selfChatReferences.slice(0, 8).map((ref) => (
+                <article
+                  key={ref.id}
+                  className="rounded-xl border border-cream-200 bg-cream-50/70 p-3 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="rounded-full bg-cocoa-800 px-2 py-0.5 text-[10px] font-semibold text-cream-50">
+                        {ref.kind === "referensi"
+                          ? "Referensi"
+                          : ref.kind === "kata_kunci"
+                          ? "Kata Kunci"
+                          : "Koreksi"}
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          ref.action === "hapus"
+                            ? "bg-red-100 text-red-800"
+                            : ref.action === "update"
+                            ? "bg-amber-100 text-amber-900"
+                            : "bg-emerald-100 text-emerald-800"
+                        }`}
+                      >
+                        {ref.action === "hapus"
+                          ? "Hapus"
+                          : ref.action === "update"
+                          ? "Update"
+                          : "Tambah"}
+                      </span>
+                      {ref.productName && (
+                        <span className="max-w-[160px] truncate rounded-full bg-white px-2 py-0.5 text-[10px] font-medium text-cocoa-700 ring-1 ring-cream-200">
+                          {ref.productName}
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[11px] text-cocoa-600">
+                      {formatShortTime(ref.createdAt)}
+                    </span>
+                  </div>
+                  <p className="mt-2 break-words leading-relaxed text-cocoa-900">{ref.text}</p>
+                </article>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
         {/* Left Column: Owner WA & General + Subscription Editor */}
         <div className="space-y-6 xl:col-span-6">
@@ -276,11 +425,12 @@ export default function SettingsSection({
               <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl bg-cream-50 px-3.5 py-3">
                 <div>
                   <p className="text-xs font-semibold text-cocoa-900">
-                    Terima Perintah dari Note-to-Self (chat ke diri sendiri di WA CS)
+                    Input Referensi &amp; Perintah via Self-Chat WhatsApp (Note-to-Self)
                   </p>
                   <p className="text-[11px] text-cocoa-600">
-                    Memungkinkan pemilik mengirim perintah <code>#kata</code>, <code>#info</code>,{" "}
-                    <code>#koreksi</code> langsung dari chat diri sendiri.
+                    Aktifkan agar pesan yang Anda kirim ke nomor WhatsApp sendiri (chat ke diri
+                    sendiri / Message Yourself) otomatis menambah/memperbarui referensi CS, kata
+                    kunci, dan koreksi. Pesan keluar ke pelanggan tetap terisolasi.
                   </p>
                 </div>
                 <input

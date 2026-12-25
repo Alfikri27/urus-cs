@@ -4,6 +4,7 @@ import type {
   EscalationTicket,
   ProductProfile,
   ReplyLog,
+  SelfChatReferenceItem,
   SubscriptionInfo,
   WaAccount,
 } from "./types";
@@ -47,6 +48,36 @@ export const DEMO_CORRECTIONS: CorrectionRule[] = [
     productId: "urus-absenku",
     createdAt: SEED_TIME,
     updatedAt: SEED_TIME,
+  },
+];
+
+export const DEMO_SELF_CHAT_REFERENCES: SelfChatReferenceItem[] = [
+  {
+    id: "scr-demo-1",
+    productId: "urus-absenku",
+    productName: "Urus Absenku · Landing Page",
+    kind: "referensi",
+    action: "tambah",
+    text: "Jam layanan onboarding dan support WhatsApp aktif Senin–Sabtu pukul 08.00–20.00 WIB.",
+    createdAt: SEED_TIME,
+  },
+  {
+    id: "scr-demo-2",
+    productId: "absensi-sidiq",
+    productName: "Absensi Sidiq · Aplikasi",
+    kind: "kata_kunci",
+    action: "tambah",
+    text: "ekspor excel, laporan = Rekap absensi dapat diekspor ke Excel dan PDF dari menu Laporan Admin.",
+    createdAt: SEED_TIME,
+  },
+  {
+    id: "scr-demo-3",
+    productId: "urus-absenku",
+    productName: "Urus Absenku · Landing Page",
+    kind: "koreksi",
+    action: "tambah",
+    text: "Selalu tawarkan link demo terlebih dahulu sebelum calon pembeli melakukan pembayaran.",
+    createdAt: SEED_TIME,
   },
 ];
 

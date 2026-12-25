@@ -15,12 +15,13 @@ export function isOwnerCommandMessage({
   ownerWaNumber = "",
   fromMe = false,
   allowNoteToSelfCommands = true,
+  isSelfChat = true,
 } = {}) {
   const trimmed = String(text || "").trim();
   if (!trimmed.startsWith("#")) return false;
 
   if (fromMe === true) {
-    return allowNoteToSelfCommands === true;
+    return allowNoteToSelfCommands === true && isSelfChat === true;
   }
 
   const normSender = normalizeOwnerPhone(senderPhone);

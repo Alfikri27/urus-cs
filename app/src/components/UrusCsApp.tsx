@@ -23,6 +23,7 @@ import type {
   ProductFaq,
   ProductProfile,
   ReplyLog,
+  SelfChatReferenceItem,
   SimulationResult,
   SubscriptionInfo,
   WaAccount,
@@ -38,12 +39,14 @@ import {
   DEMO_CORRECTIONS,
   DEMO_LOGS,
   DEMO_PRODUCTS,
+  DEMO_SELF_CHAT_REFERENCES,
   DEMO_SETTINGS,
   DEMO_SUBSCRIPTION,
   DEMO_TICKETS,
 } from "@/lib/demo-data";
 import { extractTriggerKeywords, simulateLocalReply } from "@/lib/cs-utils";
 import { executeLocalOwnerCommand } from "@/lib/owner-commands";
+import { executeLocalSelfChatReference } from "@/lib/self-chat-reference";
 import ConfirmModal from "./ConfirmModal";
 import OverviewSection from "./OverviewSection";
 import SimulatorSection from "./SimulatorSection";
@@ -77,6 +80,9 @@ export default function UrusCsApp() {
   const [accounts, setAccounts] = useState<WaAccount[]>(DEMO_ACCOUNTS);
   const [products, setProducts] = useState<ProductProfile[]>(DEMO_PRODUCTS);
   const [corrections, setCorrections] = useState<CorrectionRule[]>(DEMO_CORRECTIONS);
+  const [selfChatReferences, setSelfChatReferences] = useState<SelfChatReferenceItem[]>(
+    DEMO_SELF_CHAT_REFERENCES
+  );
   const [settings, setSettings] = useState<CsSettings>(DEMO_SETTINGS);
   const [tickets, setTickets] = useState<EscalationTicket[]>(DEMO_TICKETS);
   const [logs, setLogs] = useState<ReplyLog[]>(DEMO_LOGS);
@@ -99,15 +105,17 @@ export default function UrusCsApp() {
     setLoading(true);
     try {
       const health = await workerApi.getHealth(targetUrl);
-      const [subRes, accRes, prodRes, corrRes, tktRes, logRes, setRes] = await Promise.all([
-        workerApi.getSubscription(targetUrl),
-        workerApi.getAccounts(targetUrl),
-        workerApi.getProducts(targetUrl),
-        workerApi.getCorrections(targetUrl),
-        workerApi.getTickets(targetUrl),
-        workerApi.getLogs(targetUrl),
-        workerApi.getSettings(targetUrl),
-      ]);
+      const [subRes, accRes, prodRes, corrRes, tktRes, logRes, setRes, selfRefRes] =
+        await Promise.all([
+          workerApi.getSubscription(targetUrl),
+          workerApi.getAccounts(targetUrl),
+          workerApi.getProducts(targetUrl),
+          workerApi.getCorrections(targetUrl),
+          workerApi.getTickets(targetUrl),
+          workerApi.getLogs(targetUrl),
+          workerApi.getSettings(targetUrl),
+          workerApi.getSelfChatReferences(targetUrl).catch(() => ({ ok: true, references: [] })),
+        ]);
       setWorkerOnline(Boolean(health.ok));
       setHasGeminiKey(Boolean(setRes.hasGeminiKey ?? health.hasGeminiKey));
       if (subRes.subscription) setSubscription(subRes.subscription);
@@ -117,6 +125,7 @@ export default function UrusCsApp() {
       setTickets(tktRes.tickets || []);
       setLogs(logRes.logs || []);
       setSettings(setRes.settings || DEMO_SETTINGS);
+      setSelfChatReferences(selfRefRes.references || []);
       return true;
     } catch {
       setWorkerOnline(false);
@@ -263,9 +272,37 @@ export default function UrusCsApp() {
     productId?: string;
     quotedText?: string;
   }): Promise<OwnerCommandResponse> {
+    const trimmedCmd = payload.command.trim();
+    const isHashCommand = trimmedCmd.startsWith("#");
+
     if (workerOnline) {
+      if (!isHashCommand) {
+        const res = await workerApi.simulateSelfChatReference(workerUrl, {
+          text: trimmedCmd,
+          productId: payload.productId,
+          quotedText: payload.quotedText,
+        });
+        if (res.state) {
+          setSubscription(res.state.subscription);
+          setSettings(res.state.settings);
+          setAccounts(res.state.accounts);
+          setProducts(res.state.products);
+          setCorrections(res.state.corrections);
+          setSelfChatReferences(res.state.selfChatReferences || res.references || []);
+        }
+        const logRes = await workerApi.getLogs(workerUrl);
+        setLogs(logRes.logs || []);
+        return {
+          ok: res.ok,
+          handled: res.handled,
+          commandType: res.action || res.kind || "self_chat",
+          reply: res.reply,
+          state: res.state,
+        };
+      }
+
       const res = await workerApi.executeOwnerCommand(workerUrl, {
-        command: payload.command,
+        command: trimmedCmd,
         productId: payload.productId,
         quotedText: payload.quotedText,
         fromMe: true,
@@ -282,6 +319,55 @@ export default function UrusCsApp() {
       return res;
     }
 
+    if (!isHashCommand) {
+      const localSelf = executeLocalSelfChatReference({
+        state: {
+          subscription,
+          settings,
+          accounts,
+          products,
+          corrections,
+          selfChatReferences,
+        },
+        text: trimmedCmd,
+        quotedText: payload.quotedText,
+        productId: payload.productId,
+      });
+
+      setSubscription(localSelf.state.subscription);
+      setSettings(localSelf.state.settings);
+      setAccounts(localSelf.state.accounts);
+      setProducts(localSelf.state.products);
+      setCorrections(localSelf.state.corrections);
+      setSelfChatReferences(localSelf.state.selfChatReferences);
+
+      if (localSelf.handled) {
+        setLogs((prev) => [
+          {
+            id: `log-self-chat-${Date.now()}`,
+            accountId: "preview-self-chat",
+            productId: payload.productId || products[0]?.id || "",
+            customerName: "Pemilik (Self-Chat WA)",
+            customerMessage: trimmedCmd,
+            replyMessage: localSelf.reply,
+            source: "owner_self_chat",
+            replyType: "owner_command",
+            reason: `Self-chat WA Pemilik (${localSelf.kind || "umum"}/${localSelf.action || "proses"})`,
+            createdAt: new Date().toISOString(),
+          },
+          ...prev,
+        ]);
+      }
+
+      return {
+        ok: localSelf.ok,
+        handled: localSelf.handled,
+        commandType: localSelf.action || localSelf.kind || "self_chat",
+        reply: localSelf.reply,
+        state: localSelf.state,
+      };
+    }
+
     const localRes = executeLocalOwnerCommand({
       state: {
         subscription,
@@ -290,7 +376,7 @@ export default function UrusCsApp() {
         products,
         corrections,
       },
-      text: payload.command,
+      text: trimmedCmd,
       quotedText: payload.quotedText,
       productId: payload.productId,
     });
@@ -308,7 +394,7 @@ export default function UrusCsApp() {
           accountId: "preview-owner",
           productId: payload.productId || products[0]?.id || "",
           customerName: "Pemilik WA (Simulator)",
-          customerMessage: payload.command,
+          customerMessage: trimmedCmd,
           replyMessage: localRes.reply,
           source: "owner_command",
           replyType: "owner_command",
@@ -951,6 +1037,8 @@ export default function UrusCsApp() {
               accountCount={accounts.length}
               products={products}
               corrections={corrections}
+              selfChatReferences={selfChatReferences}
+              workerOnline={workerOnline}
               requestConfirm={requestConfirm}
               onCreateProduct={handleCreateProduct}
               onUpdateProduct={handleUpdateProduct}
@@ -982,6 +1070,7 @@ export default function UrusCsApp() {
               accountCount={accounts.length}
               productCount={products.length}
               settings={settings}
+              selfChatReferences={selfChatReferences}
               hasGeminiKey={hasGeminiKey}
               workerUrl={workerUrl}
               workerOnline={workerOnline}
