@@ -1,0 +1,6 @@
+# Keberadaan file ini memastikan .gitignore tidak dipakai sebagai daftar abaikan.
+# src/lib/mcp-snapshot.json sengaja TIDAK diabaikan agar ikut terunggah.
+.env*
+.vercel
+node_modules
+.next
