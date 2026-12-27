@@ -16,39 +16,46 @@ afterEach(() => {
   else process.env.URUS_CS_MCP_TOKEN = original;
 });
 
-// Sumber data palsu; tidak menyentuh worker.
+// Sumber data palsu; tidak menyentuh bridge.
 const fake: Record<string, unknown> = {
-  "/api/health": { ok: true, aiEnabled: true, aiModel: "model-uji", hasGeminiKey: true },
-  "/api/accounts": {
-    accounts: [
-      { id: "a1", name: "Toko", phone: "6281234567890", status: "connected", qrDataUrl: "data:qr-rahasia" },
-    ],
+  "/api/cs-stats": {
+    whatsapp: { connected: true, listenerActive: true },
+    products: [{ id: "a1", name: "Produk", chats: 3, unanswered: 0, waitingOwner: 1, lastActivityAt: null }],
   },
-  "/api/products": {
+  "/api/dashboard/products": {
     products: [
       {
         id: "p1",
+        airinId: "a1",
         name: "Produk",
+        visibility: "public",
         systemPrompt: "prompt-internal",
+        productReference: "isi-referensi",
+        learned: [{ title: "Judul", text: "isi-bahan" }],
+        airinFaqs: [{ id: "a", question: "Harga?", answer: "hubungi 081234567890" }],
         autoReplies: [
           { id: "f1", source: "manual", question: "Kontak?", answer: "0812-3456-7890 atau toko@contoh.id" },
           { id: "f2", source: "learned_wa", question: "pesan-pribadi", answer: "jawaban-pribadi" },
         ],
       },
+      { id: "p2", name: "Aplikasi Internal", visibility: "internal", autoReplies: [] },
     ],
   },
-  "/api/tickets": {
+  "/api/dashboard/tickets": {
     tickets: [
       {
         id: "t1",
         status: "pending",
+        source: "worker",
+        productId: "p1",
         customerName: "Budi Santoso",
         customerJid: "6289876543210@s.whatsapp.net",
         customerQuestion: "isi-pertanyaan",
       },
+      { id: "t2", status: "pending", productId: "p2" },
     ],
   },
-  "/api/subscription": { subscription: { planName: "Uji", licenseKey: "lisensi-rahasia" } },
+  "/api/dashboard/settings": { settings: { airin: { csName: "CS Uji", webhookHost: "host-rahasia" } } },
 };
 
 const fakeGet = async (path: string) => {
@@ -118,9 +125,10 @@ test("urus_cs_summary menghitung dari snapshot", async () => {
   const data = await call("urus_cs_summary");
   assert.equal(data.dataAvailable, true);
   assert.deepEqual(data.accounts, { total: 1, byStatus: { connected: 1 } });
+  assert.equal(data.products, 1);
   assert.equal(data.faqs, 2);
+  assert.equal(data.learnedMaterials, 1);
   assert.equal(data.tickets.byStatus.pending, 1);
-  assert.equal(data.corrections, null);
 });
 
 test("data pribadi dan rahasia tidak keluar", async () => {
@@ -131,7 +139,11 @@ test("data pribadi dan rahasia tidak keluar", async () => {
     await call("urus_cs_tickets"),
   ]);
   for (const secret of [
-    "6281234567890",
+    "081234567890",
+    "Aplikasi Internal",
+    "isi-referensi",
+    "isi-bahan",
+    "host-rahasia",
     "0812-3456-7890",
     "toko@contoh.id",
     "6289876543210",
@@ -140,8 +152,6 @@ test("data pribadi dan rahasia tidak keluar", async () => {
     "pesan-pribadi",
     "jawaban-pribadi",
     "prompt-internal",
-    "qr-rahasia",
-    "lisensi-rahasia",
   ]) {
     assert.ok(!output.includes(secret), `bocor: ${secret}`);
   }

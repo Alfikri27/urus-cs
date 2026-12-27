@@ -1,4 +1,4 @@
-// Definisi tool MCP Urus CS. Sumber data: snapshot tersamar (worker tidak terjangkau dari Vercel).
+// Definisi tool MCP Urus CS. Sumber data: snapshot tersamar data dashboard (CS Airin di CPU Box).
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { McpServerDef } from "./mcp-server";
@@ -12,7 +12,7 @@ const loadSnapshotFile: SnapshotLoader = async () => {
   return JSON.parse(await readFile(path, "utf8")) as Snapshot;
 };
 
-const NO_SNAPSHOT = "Snapshot data worker belum tersedia di deployment ini.";
+const NO_SNAPSHOT = "Snapshot data Urus CS belum tersedia di deployment ini.";
 const NO_SECTION = "Bagian data ini tidak terbaca saat snapshot dibuat.";
 
 function page<T>(items: T[], args: Record<string, unknown>) {
@@ -66,7 +66,7 @@ export function createUrusCsMcp(load: SnapshotLoader = loadSnapshotFile): McpSer
       {
         name: "urus_cs_summary",
         description:
-          "Ringkasan Urus CS dari snapshot terakhir: status worker, akun WA, produk, FAQ, koreksi, tiket, langganan.",
+          "Ringkasan Urus CS dari snapshot terakhir: status CS Airin, produk publik/belum didukung, FAQ, bahan belajar, tiket.",
         inputSchema: noArgs,
         handler: async () => {
           const s = await read();
@@ -76,28 +76,27 @@ export function createUrusCsMcp(load: SnapshotLoader = loadSnapshotFile): McpSer
           return {
             dataAvailable: true,
             snapshotAt: s.generatedAt,
-            note: "Data berasal dari snapshot, bukan kondisi langsung. Nilai null berarti tidak terbaca.",
-            worker: s.worker,
+            note: "Data berasal dari snapshot, bukan kondisi langsung. Nilai null berarti tidak terbaca. Produk internal tidak disertakan.",
+            cs: s.cs,
             accounts: countStatus(s.accounts),
             products: s.products ? s.products.length : null,
             faqs: sum((p) => p.faqCount),
+            airinFaqs: sum((p) => p.airinFaqCount),
             learnedFaqs: sum((p) => p.learnedFaqCount),
-            corrections: s.correctionCount,
+            learnedMaterials: sum((p) => p.learnedCount + p.reference.addedCount),
             tickets: countStatus(s.tickets),
-            replyLogs: s.logs,
-            subscription: s.subscription,
           };
         },
       },
       {
         name: "urus_cs_accounts",
-        description: "Daftar akun WhatsApp (nomor disamarkan) dari snapshot.",
+        description: "Status WhatsApp CS Airin dari snapshot.",
         inputSchema: pageArgs,
         handler: listTool((s) => s.accounts),
       },
       {
         name: "urus_cs_products",
-        description: "Daftar produk dan FAQ manual dari snapshot, tanpa prompt atau data sensitif.",
+        description: "Folder produk: FAQ, ukuran referensi, judul bahan belajar, dan angka chat dari snapshot, tanpa isi referensi atau data sensitif.",
         inputSchema: pageArgs,
         handler: listTool((s) => s.products),
       },

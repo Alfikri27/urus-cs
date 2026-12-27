@@ -48,6 +48,11 @@ export interface ProductProfile {
   productReference: string;
   autoReplies: ProductFaq[];
   updatedAt: string;
+  // Diisi bridge CS Airin.
+  visibility?: "public" | "internal" | "unsupported";
+  airinId?: string | null;
+  airinFaqs?: Array<{ id: string; question: string; answer: string }>;
+  learned?: Array<{ id: string; title: string; text: string; createdAt: string | null }>;
 }
 
 export type CorrectionSource = "owner_wa" | "manual";
@@ -89,6 +94,8 @@ export interface EscalationTicket {
   savedToFaq: boolean;
   createdAt: string;
   answeredAt: string | null;
+  source?: "worker" | "airin";
+  reason?: string;
 }
 
 export type ReplySource =

@@ -1,0 +1,56 @@
+// Akses server-side ke bridge CS Airin (CPU Box, lewat tunnel). Token tidak pernah sampai ke browser.
+export const DEFAULT_BRIDGE_URL = "https://wa-cs-9m4x.sabaksentral.com";
+
+export class BridgeUnavailable extends Error {}
+
+export function bridgeBaseUrl(): string {
+  return (process.env.WA_CS_BRIDGE_URL || DEFAULT_BRIDGE_URL).trim().replace(/\/+$/, "");
+}
+
+export async function bridgeFetch(
+  path: string,
+  init: { method?: string; body?: string } = {},
+  timeoutMs = 20_000
+): Promise<{ status: number; data: Record<string, unknown> }> {
+  const token = process.env.WA_CS_BRIDGE_TOKEN;
+  if (!token) throw new BridgeUnavailable("WA_CS_BRIDGE_TOKEN belum diisi di server web.");
+  const base = bridgeBaseUrl();
+  if (!base.startsWith("https://") && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(base)) {
+    throw new BridgeUnavailable("WA_CS_BRIDGE_URL harus https.");
+  }
+
+  let status: number;
+  let data: Record<string, unknown>;
+  try {
+    const res = await fetch(`${base}${path}`, {
+      method: init.method || "GET",
+      body: init.body,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(init.body ? { "Content-Type": "application/json" } : {}),
+      },
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    status = res.status;
+    data = await res.json();
+  } catch {
+    throw new BridgeUnavailable("Bridge CS Airin tidak terjangkau (PC atau tunnel mati).");
+  }
+  if (status === 401) throw new BridgeUnavailable("Token bridge CS Airin ditolak.");
+  if (status === 404 && data.error === "not found") {
+    throw new BridgeUnavailable("Bridge CS Airin belum memuat endpoint dashboard (perlu restart bridge).");
+  }
+  return { status, data };
+}
+
+// Hanya yang dipakai dashboard. Bridge juga punya endpoint kirim WA; jangan pernah diteruskan dari sini.
+const ALLOWED: Array<[string, RegExp]> = [
+  ["GET", /^(products|tickets|settings)$/],
+  ["POST", /^tickets\/[A-Za-z0-9_-]+\/(reply|dismiss)$/],
+];
+
+export function isAllowedProxy(method: string, path: string): boolean {
+  return ALLOWED.some(([m, re]) => m === method && re.test(path));
+}

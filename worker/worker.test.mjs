@@ -1203,3 +1203,23 @@ test("isDirectRunProcess: kondisi PM2 (process.env.pm_id) dianggap direct run", 
   assert.equal(isDirectRunProcess({}, ["node", serverPath], serverModuleUrl), true);
   assert.equal(isDirectRunProcess({}, ["node", serverPath.toUpperCase()], serverModuleUrl), true);
 });
+
+test("token worker opsional: tanpa Bearer ditolak, health tetap terbuka", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "urus-cs-token-"));
+  const server = createServer({
+    store: createStore({ storePath: path.join(dir, "store.json"), readMcpSeed: false }),
+    apiToken: "token-uji-palsu",
+    waManager: {},
+    hasGeminiKey: () => false,
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    assert.equal((await fetch(`${base}/api/health`)).status, 200);
+    assert.equal((await fetch(`${base}/api/products`)).status, 401);
+    const auth = { Authorization: "Bearer token-uji-palsu" };
+    assert.equal((await fetch(`${base}/api/products`, { headers: auth })).status, 200);
+  } finally {
+    server.close();
+  }
+});

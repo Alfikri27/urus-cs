@@ -1,4 +1,5 @@
 import http from "node:http";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
   deleteGeminiApiKey,
@@ -33,6 +34,12 @@ function sendJson(res, statusCode, payload) {
   res.end(JSON.stringify(payload));
 }
 
+function hasValidToken(req, expected) {
+  const match = /^Bearer\s+(.+)$/i.exec(req.headers.authorization || "");
+  const digest = (value) => createHash("sha256").update(value).digest();
+  return Boolean(match) && timingSafeEqual(digest(match[1].trim()), digest(expected));
+}
+
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -63,6 +70,8 @@ export function createServer(options = {}) {
   const port = Number(options.port || DEFAULT_PORT);
   const envFilePath = options.envFilePath;
   const fetchImpl = options.fetchImpl || globalThis.fetch;
+  // Opsional: bila diisi, semua endpoint selain health wajib Bearer token.
+  const apiToken = String(options.apiToken ?? process.env.URUS_CS_WORKER_TOKEN ?? "").trim();
 
   const store =
     options.store ||
@@ -101,6 +110,10 @@ export function createServer(options = {}) {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     const pathname = url.pathname.replace(/\/+$/, "") || "/";
     const method = req.method || "GET";
+
+    if (apiToken && pathname !== "/health" && pathname !== "/api/health" && !hasValidToken(req, apiToken)) {
+      return sendJson(res, 401, { ok: false, error: "unauthorized" });
+    }
 
     try {
       // Health & Summary
