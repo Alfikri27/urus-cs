@@ -24,6 +24,7 @@ export async function POST(req: Request) {
       body: JSON.stringify({
         productId,
         newProductName,
+        categoryId: String(body?.categoryId || ""),
         title: String(body?.title || ""),
         summary,
         sources: Array.isArray(body?.sources) ? body.sources.slice(0, 3) : [],

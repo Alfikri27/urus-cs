@@ -1,11 +1,11 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Folder as FolderIcon, Pencil, Plus, Trash2, X } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowLeft, Folder as FolderIcon, Pencil, Plus, Tags, Trash2, X } from "lucide-react";
 import type { Folder } from "@/lib/folders";
 import { splitReferences } from "@/lib/references";
 import { formatShortTime } from "@/lib/cs-utils";
-import type { ConfirmRequest, ProductProfile } from "@/lib/types";
+import type { Category, ConfirmRequest, ProductProfile } from "@/lib/types";
 
 interface Actions {
   requestConfirm: (req: ConfirmRequest) => void;
@@ -18,6 +18,28 @@ const stat = (label: string, n: number | null | undefined) => (
     {label} <b className="text-cocoa-900">{typeof n === "number" ? n : "–"}</b>
   </span>
 );
+
+/** Akibat memindahkan folder, sama dengan aturan di bridge (moveFolder). */
+function moveMessage(folder: Folder, target: Category): string {
+  const product = folder.product!;
+  const lead = `"${folder.name}" dipindah ke kategori ${target.name}.`;
+  if (target.id === "internal") {
+    return product.visibility === "public"
+      ? `${lead} Produk jadi INTERNAL: CS Airin BERHENTI menawarkan dan melayaninya ke pelanggan, dan bahannya tidak dipakai menjawab. Bahan tidak dihapus.`
+      : `${lead} Bahannya tidak dipakai menjawab pelanggan, dan folder ini tidak bisa diaktifkan selama internal.`;
+  }
+  if (target.id === "jualan" && product.hiddenByDashboard) {
+    return `${lead} Produk dibuka kembali: CS Airin akan MELAYANI produk ini dan memakai bahannya untuk menjawab pelanggan.`;
+  }
+  if (product.visibility === "internal") {
+    return target.id === "jualan" && product.airinId
+      ? `${lead} Produk ini tetap internal dan tetap tidak ditampilkan ke pelanggan.`
+      : target.id === "jualan"
+        ? `${lead} Folder bisa diaktifkan lagi lewat chat Gemini; sebelum dicentang, tidak ada yang dipakai untuk pelanggan.`
+        : `${lead} Status internal tidak berubah; bahannya tetap tidak dipakai menjawab pelanggan.`;
+  }
+  return `${lead} Cara CS Airin melayani pelanggan tidak berubah.`;
+}
 
 const badge = (folder: Folder) =>
   folder.product?.visibility === "internal"
@@ -34,12 +56,57 @@ const field =
 const primary = "rounded-xl bg-cocoa-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50";
 const secondary = "inline-flex items-center gap-1.5 rounded-xl border border-cream-200 bg-white px-3 py-2 text-xs font-semibold text-cocoa-800";
 
-export default function FolderSection({ folders, requestConfirm, onAction }: { folders: Folder[] } & Actions) {
+export default function FolderSection({ folders, categories, requestConfirm, onAction }: { folders: Folder[]; categories: Category[] } & Actions) {
   const [openKey, setOpenKey] = useState<string | null>(null);
+  const [showArchive, setShowArchive] = useState(false);
+  const [manageCategories, setManageCategories] = useState(false);
+  const [newCategory, setNewCategory] = useState("jualan");
   const [newName, setNewName] = useState<string | null>(null);
   const open = folders.find((f) => f.key === openKey) || null;
   // Kelola folder butuh bridge yang sudah memuat fitur ini.
   const canManage = folders.every((f) => !f.product || f.product.blocks !== undefined);
+
+  // Kosong pada bridge lama: tampil satu daftar seperti sebelumnya.
+  const grouped = categories.length > 0;
+  const archived = folders.filter((f) => f.product?.archived);
+  const active = folders.filter((f) => !f.product?.archived);
+  const groups = showArchive
+    ? [{ id: "arsip", name: "", items: archived }]
+    : grouped
+      ? [
+          ...categories.map((c) => ({ id: c.id, name: c.name, items: active.filter((f) => f.product && f.product.categoryId === c.id) })),
+          // Kelompok sistem (mis. "Produk belum diketahui"): bukan folder, jadi tidak bisa dipindah atau diarsipkan.
+          { id: "lainnya", name: "Lainnya", items: active.filter((f) => !f.product) },
+        ].filter((g) => g.items.length > 0)
+      : [{ id: "semua", name: "", items: active }].filter((g) => g.items.length > 0);
+
+  const row = (folder: Folder) => (
+    <li key={folder.key}>
+      <button
+        type="button"
+        data-testid="folder-card"
+        onClick={() => setOpenKey(folder.key)}
+        className="flex w-full min-w-0 items-start gap-2.5 px-3 py-2.5 text-left transition hover:bg-cream-50"
+      >
+        <FolderIcon className="mt-0.5 h-5 w-5 shrink-0 text-caramel-600" aria-hidden="true" />
+        <span className="min-w-0 flex-1 md:flex md:items-center md:justify-between md:gap-4">
+          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="min-w-0 break-words text-sm font-semibold text-cocoa-900">{folder.name}</span>
+            {badge(folder) && (
+              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap text-amber-900">
+                {badge(folder)}
+              </span>
+            )}
+          </span>
+          <span className="mt-0.5 flex shrink-0 flex-wrap gap-x-3 text-xs text-cocoa-600 md:mt-0">
+            {stat("Chat", folder.stats?.chats)}
+            {stat("Belum dibalas", folder.stats?.unanswered)}
+            {stat("Tunggu Anda", folder.stats?.waitingOwner)}
+          </span>
+        </span>
+      </button>
+    </li>
+  );
 
   useEffect(() => {
     if (!openKey) return;
@@ -52,73 +119,84 @@ export default function FolderSection({ folders, requestConfirm, onAction }: { f
 
   return (
     <section>
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-base font-bold text-cocoa-900">Folder Produk</h2>
-        {canManage && newName === null && (
-          <button type="button" onClick={() => setNewName("")} className={secondary}>
-            <Plus className="h-4 w-4" aria-hidden="true" /> Folder baru
-          </button>
-        )}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-base font-bold text-cocoa-900">{showArchive ? "Arsip folder" : "Folder Produk"}</h2>
+        <div className="flex flex-wrap gap-1.5">
+          {showArchive ? (
+            <button type="button" onClick={() => setShowArchive(false)} className={secondary}>
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" /> Kembali
+            </button>
+          ) : (
+            <>
+              {canManage && newName === null && (
+                <button type="button" onClick={() => setNewName("")} className={secondary}>
+                  <Plus className="h-4 w-4" aria-hidden="true" /> Folder baru
+                </button>
+              )}
+              {grouped && (
+                <>
+                  <button type="button" onClick={() => setManageCategories((v) => !v)} aria-expanded={manageCategories} className={secondary}>
+                    <Tags className="h-4 w-4" aria-hidden="true" /> Kategori
+                  </button>
+                  <button type="button" onClick={() => setShowArchive(true)} data-testid="open-archive" className={secondary}>
+                    <Archive className="h-4 w-4" aria-hidden="true" /> Arsip ({archived.length})
+                  </button>
+                </>
+              )}
+            </>
+          )}
+        </div>
       </div>
-      {newName !== null && (
+      {showArchive && (
+        <p className="mt-1 text-xs text-cocoa-600">Arsip hanya menyembunyikan folder. CS Airin tetap memakai bahan produk yang dilayaninya.</p>
+      )}
+      {!showArchive && newName !== null && (
         <form
           className="mt-2 flex flex-wrap gap-2"
           onSubmit={(e) => {
             e.preventDefault();
             const name = newName.trim();
+            const category = categories.find((c) => c.id === newCategory);
             requestConfirm({
               title: "Buat folder baru?",
-              message: `Folder "${name}" dibuat di dashboard. CS Airin belum melayani produk ini sampai Anda mengaktifkannya saat menyimpan bahan lewat chat.`,
+              message: `Folder "${name}" dibuat di dashboard${category ? ` dalam kategori ${category.name}` : ""}. ${category?.id === "internal" ? "Folder internal tidak dipakai menjawab pelanggan." : "CS Airin belum melayani produk ini sampai Anda mengaktifkannya saat menyimpan bahan lewat chat."}`,
               confirmLabel: "Buat",
               onConfirm: async () => {
-                await onAction("folders", { name }, "Folder dibuat.");
+                await onAction("folders", { name, categoryId: category?.id }, "Folder dibuat.");
                 setNewName(null);
               },
             });
           }}
         >
-          <input autoFocus value={newName} maxLength={60} onChange={(e) => setNewName(e.target.value)} placeholder="Nama folder produk" aria-label="Nama folder baru" className={`${field} flex-1`} />
+          <input autoFocus value={newName} maxLength={60} onChange={(e) => setNewName(e.target.value)} placeholder="Nama folder produk" aria-label="Nama folder baru" className={`${field} flex-1 basis-40`} />
+          {grouped && (
+            <select value={newCategory} onChange={(e) => setNewCategory(e.target.value)} aria-label="Kategori folder baru" className={`${field} !w-auto max-w-full`}>
+              {categories.map((c) => (
+                <option key={c.id} value={c.id}>{c.name}</option>
+              ))}
+            </select>
+          )}
           <button type="button" onClick={() => setNewName(null)} className={secondary}>Batal</button>
           <button type="submit" disabled={newName.trim().length < 2} className={primary}>Buat</button>
         </form>
       )}
+      {!showArchive && manageCategories && <CategoryManager categories={categories} requestConfirm={requestConfirm} onAction={onAction} />}
       {folders.length === 0 && (
         <p className="mt-3 rounded-2xl border border-cream-200 bg-white p-5 text-sm text-cocoa-600">
           Belum ada data produk yang bisa dibaca.
         </p>
       )}
-      {folders.length > 0 && (
-        <ul className="mt-2 divide-y divide-cream-200 overflow-hidden rounded-2xl border border-cream-200 bg-white">
-          {folders.map((folder) => (
-            <li key={folder.key}>
-              <button
-                type="button"
-                data-testid="folder-card"
-                onClick={() => setOpenKey(folder.key)}
-                className="flex w-full min-w-0 items-start gap-2.5 px-3 py-2.5 text-left transition hover:bg-cream-50"
-              >
-                <FolderIcon className="mt-0.5 h-5 w-5 shrink-0 text-caramel-600" aria-hidden="true" />
-                <span className="min-w-0 flex-1 md:flex md:items-center md:justify-between md:gap-4">
-                  <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                    <span className="min-w-0 break-words text-sm font-semibold text-cocoa-900">{folder.name}</span>
-                    {badge(folder) && (
-                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap text-amber-900">
-                        {badge(folder)}
-                      </span>
-                    )}
-                  </span>
-                  <span className="mt-0.5 flex shrink-0 flex-wrap gap-x-3 text-xs text-cocoa-600 md:mt-0">
-                    {stat("Chat", folder.stats?.chats)}
-                    {stat("Belum dibalas", folder.stats?.unanswered)}
-                    {stat("Tunggu Anda", folder.stats?.waitingOwner)}
-                  </span>
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
+      {showArchive && archived.length === 0 && <p className="mt-2 text-sm text-cocoa-600">Arsip kosong.</p>}
+      {groups.map(
+        (group) =>
+          group.items.length > 0 && (
+            <div key={group.id} className="mt-2" data-testid="folder-group">
+              {group.name && <h3 className="mb-1 px-1 text-[11px] font-bold tracking-wide break-words text-cocoa-600 uppercase">{group.name}</h3>}
+              <ul className="divide-y divide-cream-200 overflow-hidden rounded-2xl border border-cream-200 bg-white">{group.items.map(row)}</ul>
+            </div>
+          )
       )}
-      {open && <FolderDetail key={open.key} folder={open} onClose={() => setOpenKey(null)} requestConfirm={requestConfirm} onAction={onAction} />}
+      {open && <FolderDetail key={open.key} folder={open} categories={categories} onClose={() => setOpenKey(null)} requestConfirm={requestConfirm} onAction={onAction} />}
     </section>
   );
 }
@@ -130,13 +208,81 @@ interface Material {
   meta: string;
 }
 
-function FolderDetail({ folder, onClose, requestConfirm, onAction }: { folder: Folder; onClose: () => void } & Actions) {
+function CategoryManager({ categories, requestConfirm, onAction }: { categories: Category[] } & Actions) {
+  // id "" = kategori baru
+  const [draft, setDraft] = useState<{ id: string; name: string } | null>(null);
+  const icon = "rounded-lg border border-cream-200 bg-white p-2 text-cocoa-800";
+  return (
+    <div className="mt-2 rounded-2xl border border-cream-200 bg-cream-100 p-3" data-testid="category-manager">
+      <ul className="space-y-1.5">
+        {categories.map((c) => (
+          <li key={c.id} className="flex items-center gap-2">
+            <span className="min-w-0 flex-1 text-sm font-semibold break-words text-cocoa-900">{c.name}</span>
+            <button type="button" onClick={() => setDraft({ id: c.id, name: c.name })} aria-label={`Ganti nama kategori ${c.name}`} className={icon}>
+              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            {!c.system && (
+              <button
+                type="button"
+                aria-label={`Hapus kategori ${c.name}`}
+                className={`${icon} !text-red-700`}
+                onClick={() =>
+                  requestConfirm({
+                    title: `Hapus kategori ${c.name}?`,
+                    message: "Folder di dalamnya kembali ke kategori bawaan (Jualan atau Internal). Folder, bahan, dan status publik/internalnya tidak berubah.",
+                    confirmLabel: "Hapus kategori",
+                    variant: "danger",
+                    onConfirm: () => onAction(`categories/${c.id}/delete`, {}, "Kategori dihapus."),
+                  })
+                }
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {draft ? (
+        <form
+          className="mt-2 flex flex-wrap gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const name = draft.name.trim();
+            requestConfirm({
+              title: draft.id ? "Ganti nama kategori?" : "Buat kategori baru?",
+              message: draft.id
+                ? `Kategori menjadi "${name}". Hanya nama di dashboard yang berubah.`
+                : `Kategori "${name}" dibuat. Kategori buatan sendiri tidak mengubah status publik/internal produk.`,
+              confirmLabel: "Simpan",
+              onConfirm: async () => {
+                await onAction(draft.id ? `categories/${draft.id}/rename` : "categories", { name }, "Kategori tersimpan.");
+                setDraft(null);
+              },
+            });
+          }}
+        >
+          <input autoFocus value={draft.name} maxLength={30} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="Nama kategori" aria-label="Nama kategori" className={`${field} flex-1 basis-40`} />
+          <button type="button" onClick={() => setDraft(null)} className={secondary}>Batal</button>
+          <button type="submit" disabled={draft.name.trim().length < 2} className={primary}>Simpan</button>
+        </form>
+      ) : (
+        <button type="button" onClick={() => setDraft({ id: "", name: "" })} className={`mt-2 ${secondary}`}>
+          <Plus className="h-4 w-4" aria-hidden="true" /> Kategori baru
+        </button>
+      )}
+    </div>
+  );
+}
+
+function FolderDetail({ folder, categories, onClose, requestConfirm, onAction }: { folder: Folder; categories: Category[]; onClose: () => void } & Actions) {
   const { base } = splitReferences(folder.product?.productReference || "");
   const faqs = folder.product?.autoReplies || [];
   const airinFaqs = folder.product?.airinFaqs || [];
   const visibility = folder.product?.visibility;
   const served = visibility === "public";
-  const manage = folder.product?.blocks !== undefined;
+  const isArchived = folder.product?.archived === true;
+  // Folder terarsip hanya bisa dibaca dan dipulihkan.
+  const manage = folder.product?.blocks !== undefined && !isArchived;
   const used: Material[] = (folder.product?.learned || []).map((item) => ({
     id: item.id,
     title: item.title,
@@ -155,10 +301,10 @@ function FolderDetail({ folder, onClose, requestConfirm, onAction }: { folder: F
 
   const deleteMessage =
     visibility === "public"
-      ? `CS Airin BERHENTI mengenali dan melayani produk ini. ${total} bahan belajar dipindah ke arsip dan tidak dibaca lagi.`
+      ? `CS Airin BERHENTI mengenali dan melayani produk ini. ${total} bahan belajar dipindah ke sampah dan tidak dibaca lagi.`
       : visibility === "internal"
-        ? `Folder hilang dari dashboard dan ${total} bahan dipindah ke arsip. Produk tetap dianggap internal dan tidak ditampilkan ke pelanggan.`
-        : `Folder hilang dari dashboard dan ${total} bahan dipindah ke arsip.`;
+        ? `Folder hilang dari dashboard dan ${total} bahan dipindah ke sampah. Produk tetap dianggap internal dan tidak ditampilkan ke pelanggan.`
+        : `Folder hilang dari dashboard dan ${total} bahan dipindah ke sampah.`;
 
   function saveDraft(current: NonNullable<typeof draft>) {
     const body = { title: current.title.trim(), text: current.text.trim() };
@@ -210,7 +356,7 @@ function FolderDetail({ folder, onClose, requestConfirm, onAction }: { folder: F
               onClick={() =>
                 requestConfirm({
                   title: "Hapus bahan ini?",
-                  message: `"${item.title}" dipindah ke arsip dan tidak dipakai lagi. Tidak ada tombol pemulihan di dashboard.`,
+                  message: `"${item.title}" dipindah ke sampah dan tidak dipakai lagi. Tidak ada tombol pemulihan di dashboard.`,
                   confirmLabel: "Hapus",
                   variant: "danger",
                   onConfirm: () => onAction(`${path}/materials/${item.id}/delete`, {}, "Bahan dihapus."),
@@ -256,6 +402,54 @@ function FolderDetail({ folder, onClose, requestConfirm, onAction }: { folder: F
             </p>
           ) : (
             <>
+              {folder.product.categoryId !== undefined && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {!isArchived && (
+                    <label className="flex min-w-0 items-center gap-2 text-xs font-semibold text-cocoa-800">
+                      Kategori
+                      <select
+                        value={folder.product.categoryId}
+                        aria-label="Pindahkan ke kategori"
+                        onChange={(e) => {
+                          const target = categories.find((c) => c.id === e.target.value)!;
+                          requestConfirm({
+                            title: "Pindah kategori?",
+                            message: moveMessage(folder, target),
+                            confirmLabel: "Pindahkan",
+                            variant: target.id === "internal" || folder.product?.hiddenByDashboard ? "danger" : "primary",
+                            onConfirm: () => onAction(`${path}/move`, { categoryId: target.id }, "Folder dipindah."),
+                          });
+                        }}
+                        className={`${field} !w-auto max-w-full`}
+                      >
+                        {categories.map((c) => (
+                          <option key={c.id} value={c.id}>{c.name}</option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  <button
+                    type="button"
+                    className={secondary}
+                    onClick={() =>
+                      requestConfirm({
+                        title: isArchived ? `Pulihkan ${folder.name}?` : `Arsipkan ${folder.name}?`,
+                        message: isArchived
+                          ? "Folder kembali tampil di Beranda. Cara CS Airin melayani pelanggan tidak berubah."
+                          : `Folder hanya disembunyikan dari tampilan aktif; tidak ada yang dihapus dan bisa dipulihkan dari Arsip. ${served ? "CS Airin TETAP melayani produk ini dan memakai bahannya." : "Cara CS Airin melayani pelanggan tidak berubah."}`,
+                        confirmLabel: isArchived ? "Pulihkan" : "Arsipkan",
+                        onConfirm: async () => {
+                          await onAction(`${path}/${isArchived ? "restore" : "archive"}`, {}, isArchived ? "Folder dipulihkan." : "Folder diarsipkan.");
+                          onClose();
+                        },
+                      })
+                    }
+                  >
+                    {isArchived ? <ArchiveRestore className="h-4 w-4" aria-hidden="true" /> : <Archive className="h-4 w-4" aria-hidden="true" />}
+                    {isArchived ? "Pulihkan" : "Arsipkan"}
+                  </button>
+                </div>
+              )}
               {manage && (
                 <div className="flex flex-wrap gap-2">
                   <button type="button" onClick={() => setDraft({ id: "", title: "", text: "" })} className={secondary}>
@@ -315,9 +509,9 @@ function FolderDetail({ folder, onClose, requestConfirm, onAction }: { folder: F
                     ? "Produk internal: bahan disimpan, tetapi tidak dipakai menjawab pelanggan."
                     : "CS Airin belum melayani produk ini. Bahan hanya disimpan di data dashboard."}
               </p>
-              {served && (
+              {(served || used.length > 0) && (
                 <div>
-                  <h4 className="text-sm font-semibold text-cocoa-900">Dipakai CS Airin ({used.length})</h4>
+                  <h4 className="text-sm font-semibold text-cocoa-900">{served ? "Dipakai CS Airin" : "Bahan CS Airin (tidak dipakai saat ini)"} ({used.length})</h4>
                   {used.length === 0 && <p className="mt-1 text-sm text-cocoa-600">Belum ada.</p>}
                   {used.map(material)}
                 </div>

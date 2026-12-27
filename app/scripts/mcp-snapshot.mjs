@@ -51,6 +51,8 @@ function toProduct(p, stats) {
     name: scrubText(p.name, 120),
     description: scrubText(p.description),
     visibility: scrubText(p.visibility, 20),
+    categoryId: p.categoryId ? safeId(p.categoryId) : null,
+    archived: bool(p.archived),
     updatedAt: date(p.updatedAt),
     reference: { chars: text.length, addedCount: titles.length, addedTitles: titles },
     learnedCount: learned.length,
@@ -138,6 +140,14 @@ export async function buildSnapshot(get = getJson) {
           },
         ]
       : null,
+    // Nama kategori saja; jumlah produk dihitung tanpa produk internal.
+    categories:
+      list(products?.categories) &&
+      products.categories.map((c) => ({
+        id: safeId(c.id),
+        name: scrubText(c.name, 60),
+        products: (productList || []).filter((p) => !internal.has(p.id) && p.categoryId === c.id).length,
+      })),
     products: productList && productList.filter((p) => !internal.has(p.id)).map((p) => toProduct(p, statList)),
     // Daftar tiket hanya bisa disaring dari produk internal bila daftar produknya terbaca.
     tickets: productList && ticketList && ticketList.filter((t) => !internal.has(t.productId)).map(toTicket),

@@ -54,7 +54,9 @@ const ALLOWED: Array<[string, RegExp]> = [
   ["POST", /^chats\/[a-f0-9]{24}\/send$/],
   ["POST", /^tickets\/[A-Za-z0-9_-]+\/(reply|dismiss|send)$/],
   ["POST", /^settings$/],
-  ["POST", /^folders(\/[A-Za-z0-9_-]+\/(rename|delete|materials(\/[A-Za-z0-9_-]+\/(edit|delete))?))?$/],
+  ["POST", /^chats\/[a-f0-9]{24}\/(archive|unarchive)$/],
+  ["POST", /^categories(\/[A-Za-z0-9_-]+\/(rename|delete))?$/],
+  ["POST", /^folders(\/[A-Za-z0-9_-]+\/(rename|delete|archive|restore|move|materials(\/[A-Za-z0-9_-]+\/(edit|delete))?))?$/],
 ];
 
 export function isAllowedProxy(method: string, path: string): boolean {

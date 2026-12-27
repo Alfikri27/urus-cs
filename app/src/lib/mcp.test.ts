@@ -29,6 +29,8 @@ const fake: Record<string, unknown> = {
         airinId: "a1",
         name: "Produk",
         visibility: "public",
+        categoryId: "jualan",
+        archived: true,
         systemPrompt: "prompt-internal",
         productReference: "isi-referensi",
         learned: [{ id: "ref_1", title: "Judul", text: "isi-bahan" }],
@@ -39,8 +41,9 @@ const fake: Record<string, unknown> = {
           { id: "f2", source: "learned_wa", question: "pesan-pribadi", answer: "jawaban-pribadi" },
         ],
       },
-      { id: "p2", name: "Aplikasi Internal", visibility: "internal", autoReplies: [] },
+      { id: "p2", name: "Aplikasi Internal", visibility: "internal", categoryId: "internal", autoReplies: [] },
     ],
+    categories: [{ id: "jualan", name: "Jualan" }, { id: "internal", name: "Internal" }],
   },
   "/api/dashboard/tickets": {
     tickets: [
@@ -186,4 +189,16 @@ test("urus_cs_materials mencerminkan folder dan bahan", async () => {
     data.items.map((m: { folder: string; title: string; usedByAirin: boolean }) => [m.folder, m.title, m.usedByAirin]),
     [["Produk", "Judul", true], ["Produk", "Arsip", false]]
   );
+});
+
+test("kategori dan status arsip ikut snapshot tanpa materi internal", async () => {
+  const summary = await call("urus_cs_summary");
+  assert.deepEqual(summary.categories, [
+    { id: "jualan", name: "Jualan", products: 1 },
+    { id: "internal", name: "Internal", products: 0 },
+  ]);
+  assert.equal(summary.archivedProducts, 1);
+  const products = await call("urus_cs_products");
+  assert.deepEqual([products.items[0].categoryId, products.items[0].archived], ["jualan", true]);
+  assert.doesNotMatch(JSON.stringify(products), /Aplikasi Internal/);
 });

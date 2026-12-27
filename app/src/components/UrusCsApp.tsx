@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { LayoutDashboard, MessagesSquare, LogOut, RefreshCw, Settings } from "lucide-react";
-import type { ConfirmRequest, EscalationTicket, ProductProfile } from "@/lib/types";
+import type { Category, ConfirmRequest, EscalationTicket, ProductProfile } from "@/lib/types";
 import { api } from "@/lib/client";
 import { mergeFolders, type CsStats } from "@/lib/folders";
 import { formatShortTime } from "@/lib/cs-utils";
@@ -23,6 +23,7 @@ const NAV = [
 
 interface DashboardData {
   products: ProductProfile[];
+  categories: Category[];
   tickets: EscalationTicket[];
   settings: DashboardSettings;
 }
@@ -31,11 +32,11 @@ type StatsState = { available: true; stats: CsStats } | { available: false; reas
 
 async function loadData(): Promise<DashboardData> {
   const [p, t, s] = await Promise.all([
-    api<{ products: ProductProfile[] }>("/api/data/products"),
+    api<{ products: ProductProfile[]; categories?: Category[] }>("/api/data/products"),
     api<{ tickets: EscalationTicket[] }>("/api/data/tickets"),
     api<{ settings: DashboardSettings }>("/api/data/settings"),
   ]);
-  return { products: p.products, tickets: t.tickets, settings: s.settings };
+  return { products: p.products, categories: p.categories || [], tickets: t.tickets, settings: s.settings };
 }
 
 export default function UrusCsApp() {
@@ -239,7 +240,7 @@ export default function UrusCsApp() {
                   {waDetail && <p className="text-xs break-words text-cocoa-600">{waDetail}</p>}
                 </div>
               </section>
-              <FolderSection folders={folders} requestConfirm={setConfirm} onAction={folderAction} />
+              <FolderSection folders={folders} categories={data?.categories || []} requestConfirm={setConfirm} onAction={folderAction} />
               {stats && (
                 <p className="text-xs text-cocoa-600">
                   Angka chat dari CS Airin, tanpa chat nomor pemilik. Balasan dihitung dari log

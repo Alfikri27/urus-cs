@@ -55,6 +55,17 @@ export interface ProductProfile {
   learned?: Array<{ id: string; title: string; text: string; body?: string; createdAt: string | null }>;
   // Bahan yang hanya disimpan di dashboard. Tidak ada pada bridge lama (kelola folder belum tersedia).
   blocks?: Array<{ id: string; title: string; meta: string; text: string }>;
+  // Metadata dashboard. Tidak ada pada bridge lama (kategori/arsip belum tersedia).
+  categoryId?: string;
+  archived?: boolean;
+  /** Ditutup dari pelanggan lewat pemindahan ke Internal; bisa dibuka lagi dengan memindah ke Jualan. */
+  hiddenByDashboard?: boolean;
+}
+
+export interface Category {
+  id: string;
+  name: string;
+  system: boolean;
 }
 
 export type CorrectionSource = "owner_wa" | "manual";
@@ -240,6 +251,8 @@ export interface InboxChat {
   preview: string;
   lastFromMe: boolean;
   lastAck: number | null;
+  /** Diarsipkan di dashboard saja (bukan status arsip WhatsApp). Tidak ada pada bridge lama. */
+  dashArchived?: boolean;
   /** Tiket yang menunggu jawaban pemilik di chat ini. */
   waiting?: EscalationTicket[];
 }

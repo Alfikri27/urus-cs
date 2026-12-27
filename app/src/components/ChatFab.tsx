@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Camera, ImagePlus, MessageCircle, Send, X } from "lucide-react";
 import { api, apiStream, ApiError } from "@/lib/client";
-import type { ConfirmRequest } from "@/lib/types";
+import type { Category, ConfirmRequest } from "@/lib/types";
 import { compressImage, type PickedImage } from "@/lib/compress-image";
 import { useViewportStyle } from "@/lib/use-viewport";
 
@@ -30,14 +30,16 @@ const unusedNote = (visibility: string, activate: boolean) =>
         ? "CS Airin akan mengenali produk ini dan memakai bahan ini untuk menjawab pelanggan."
         : "CS Airin belum melayani produk ini: bahan hanya disimpan di foldernya.";
 
+const categoryOf = (m: Message) => m.categoryId || "jualan";
+
 const targetOf = (m: Message): ProductOption | undefined =>
   m.draft?.productId === NEW_FOLDER
-    ? { id: NEW_FOLDER, name: (m.draft.newProductName || "").trim(), visibility: "unsupported" }
+    ? { id: NEW_FOLDER, name: (m.draft.newProductName || "").trim(), visibility: categoryOf(m) === "internal" ? "internal" : "unsupported" }
     : m.products?.find((p) => p.id === m.draft?.productId);
 
-// Folder baru diaktifkan secara bawaan; folder lama yang belum dilayani harus dicentang sendiri.
+// Hanya folder baru di Jualan yang diaktifkan secara bawaan; selain itu pemilik harus mencentang sendiri.
 const willActivate = (m: Message) =>
-  targetOf(m)?.visibility === "unsupported" && (m.activate ?? m.draft?.productId === NEW_FOLDER);
+  targetOf(m)?.visibility === "unsupported" && (m.activate ?? (m.draft?.productId === NEW_FOLDER && categoryOf(m) === "jualan"));
 
 interface Message {
   id: number;
@@ -51,6 +53,8 @@ interface Message {
   status?: "saved" | "cancelled";
   links?: LinkResult[];
   activate?: boolean;
+  categories?: Category[];
+  categoryId?: string;
 }
 
 type LinkResult = { url: string; ok: boolean; detail: string };
@@ -62,6 +66,7 @@ interface ChatResponse {
   notes: string[];
   products: ProductOption[] | null;
   links?: LinkResult[];
+  categories?: Category[];
 }
 
 const WELCOME: Message = {
@@ -143,7 +148,7 @@ export default function ChatFab({
       if (data.draft && pending) patch(pending.id, { status: "cancelled" });
       // Produk baru yang disebut draf langsung terpilih sebagai folder baru.
       const next = data.draft && !data.draft.productId && data.draft.newProductName ? { ...data.draft, productId: NEW_FOLDER } : data.draft;
-      add({ role: "assistant", text: data.reply, failures: data.failures, notes: data.notes, draft: next, products: data.products, links: data.links });
+      add({ role: "assistant", text: data.reply, failures: data.failures, notes: data.notes, draft: next, products: data.products, categories: data.categories, links: data.links });
     } catch (err) {
       const links = err instanceof ApiError ? (err.data.links as LinkResult[] | undefined) : undefined;
       add({ role: "assistant", text: err instanceof Error ? err.message : "Gagal memproses.", links });
@@ -162,6 +167,7 @@ export default function ChatFab({
         ...draft,
         productId: draft.productId === NEW_FOLDER ? "" : draft.productId,
         newProductName: draft.productId === NEW_FOLDER ? draft.newProductName : "",
+        categoryId: draft.productId === NEW_FOLDER ? categoryOf(message) : "",
         allowOverLimit,
         activate,
       });
@@ -309,6 +315,20 @@ export default function ChatFab({
                               className="mt-2 w-full rounded-xl border border-cream-200 bg-white px-3 py-2 text-base outline-none focus:border-caramel-500 sm:text-sm"
                             />
                           )}
+                          {m.draft.productId === NEW_FOLDER && Boolean(m.categories?.length) && (
+                            <label className="mt-2 block text-xs font-medium">
+                              Kategori
+                              <select
+                                value={categoryOf(m)}
+                                onChange={(e) => patch(m.id, { categoryId: e.target.value, activate: undefined })}
+                                className="mt-1 block w-full min-w-0 rounded-xl border border-cream-200 bg-white px-3 py-2 text-base sm:text-sm"
+                              >
+                                {m.categories!.map((c) => (
+                                  <option key={c.id} value={c.id}>{c.name}</option>
+                                ))}
+                              </select>
+                            </label>
+                          )}
                           {targetOf(m)?.visibility === "unsupported" && (
                             <label className="mt-2 flex items-center gap-2 text-xs font-medium">
                               <input type="checkbox" checked={willActivate(m)} onChange={(e) => patch(m.id, { activate: e.target.checked })} />
@@ -330,7 +350,7 @@ export default function ChatFab({
                           onClick={() =>
                             requestConfirm({
                               title: "Simpan bahan belajar?",
-                              message: `"${m.draft!.title}" ditambahkan ke folder "${targetOf(m)!.name}". Referensi dan FAQ lama tetap ada. ${unusedNote(targetOf(m)!.visibility, willActivate(m))}`,
+                              message: `"${m.draft!.title}" ditambahkan ke folder "${targetOf(m)!.name}"${m.draft!.productId === NEW_FOLDER && m.categories?.length ? ` (kategori ${m.categories.find((c) => c.id === categoryOf(m))?.name})` : ""}. Referensi dan FAQ lama tetap ada. ${unusedNote(targetOf(m)!.visibility, willActivate(m))}`,
                               confirmLabel: "Simpan",
                               onConfirm: () => save(m),
                             })

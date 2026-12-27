@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AlertCircle, ArrowLeft, Check, CheckCheck, Clock, Search, Send, Users } from "lucide-react";
+import { AlertCircle, Archive, ArchiveRestore, ArrowLeft, Check, CheckCheck, Clock, Search, Send, Users } from "lucide-react";
 import { api, ApiError } from "@/lib/client";
 import type { ConfirmRequest, EscalationTicket, InboxChat, InboxMessage, ProductProfile } from "@/lib/types";
 import { useViewportStyle } from "@/lib/use-viewport";
@@ -191,16 +191,21 @@ function Conversation({
   id,
   outbox,
   waiting,
+  archived,
   requestConfirm,
   onSend,
   onDismiss,
   onBack,
+  onArchive,
 }: {
   id: string;
   outbox: Outbox;
   waiting: EscalationTicket[];
+  /** undefined = arsip belum tersedia (bridge lama). */
+  archived: boolean | undefined;
   requestConfirm: (req: ConfirmRequest) => void;
   onBack: () => void;
+  onArchive: (id: string, archived: boolean) => Promise<void>;
 } & TicketActions) {
   const [skipFaq, setSkipFaq] = useState(false);
   const [data, setData] = useState<ChatData | null>(null);
@@ -261,6 +266,27 @@ function Conversation({
           <p className="text-sm font-bold break-words text-cocoa-900">{chat?.name || "Memuat chat..."}</p>
           {chat?.isGroup && <p className="text-xs text-cocoa-600">Grup</p>}
         </div>
+        {chat && archived !== undefined && (
+          <button
+            type="button"
+            data-testid="archive-chat"
+            aria-label={archived ? "Pulihkan chat" : "Arsipkan chat"}
+            title={archived ? "Pulihkan chat" : "Arsipkan chat"}
+            className="ml-auto shrink-0 rounded-xl p-2 text-cocoa-800 hover:bg-cream-100"
+            onClick={() =>
+              requestConfirm({
+                title: archived ? `Pulihkan chat ${chat.name}?` : `Arsipkan chat ${chat.name}?`,
+                message: archived
+                  ? "Chat kembali ke daftar aktif. Tidak ada pesan yang dikirim."
+                  : `Chat disembunyikan dari daftar aktif di dashboard ini saja; WhatsApp tidak diubah, tidak ada pesan dikirim, dan CS Airin tetap membalas seperti biasa. Bila ada pesan baru, chat otomatis kembali ke daftar aktif.${ticket ? " Chat ini masih menunggu jawaban Anda." : ""}`,
+                confirmLabel: archived ? "Pulihkan" : "Arsipkan",
+                onConfirm: () => onArchive(id, !archived),
+              })
+            }
+          >
+            {archived ? <ArchiveRestore className="h-5 w-5" aria-hidden="true" /> : <Archive className="h-5 w-5" aria-hidden="true" />}
+          </button>
+        )}
       </div>
 
       <div
@@ -383,10 +409,11 @@ export default function Inbox({
   products: ProductProfile[];
   onReply: (ticket: EscalationTicket, answer: string, saveToFaq: boolean) => Promise<void>;
 } & TicketActions) {
-  const [onlyWaiting, setOnlyWaiting] = useState(false);
+  const [view, setView] = useState<"all" | "waiting" | "archive">("all");
   const [withoutChat, setWithoutChat] = useState<EscalationTicket[]>([]);
   const viewport = useViewportStyle(1024, Boolean(selectedId));
   const [chats, setChats] = useState<InboxChat[] | null>(null);
+  const [archiveSaved, setArchiveSaved] = useState(0);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
   const outbox = useOutbox(requestConfirm);
@@ -401,15 +428,31 @@ export default function Inbox({
     } catch (err) {
       setError(errorText(err));
     }
-  }, [sentCount]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [sentCount, archiveSaved]); // eslint-disable-line react-hooks/exhaustive-deps
   usePoll(load, LIST_POLL_MS, true);
+
+  async function archiveChat(id: string, archived: boolean) {
+    await api(`/api/data/chats/${id}/${archived ? "archive" : "unarchive"}`, {});
+    setChats((all) => all && all.map((c) => (c.id === id ? { ...c, dashArchived: archived } : c)));
+    setArchiveSaved((n) => n + 1);
+    onSelect(null);
+  }
 
   const q = query.trim().toLowerCase();
   const qDigits = /^[\d\s+()-]+$/.test(q) ? q.replace(/\D/g, "").replace(/^0/, "62") : "";
-  const waitingCount = (chats || []).filter((c) => c.waiting?.length).length;
-  const visible = (chats || []).filter(
+  const active = (chats || []).filter((c) => !c.dashArchived);
+  const archivedChats = (chats || []).filter((c) => c.dashArchived);
+  const canArchive = Boolean(chats?.some((c) => c.dashArchived !== undefined));
+  const waitingCount = active.filter((c) => c.waiting?.length).length;
+  const archivedWaiting = archivedChats.filter((c) => c.waiting?.length).length;
+  const tabs = [
+    ["all", `Semua${chats ? ` (${active.length})` : ""}`],
+    ["waiting", `Menunggu jawaban (${waitingCount})`],
+    ...(canArchive ? [["archive", `Arsip (${archivedChats.length})${archivedWaiting ? ` · ${archivedWaiting} menunggu` : ""}`]] : []),
+  ] as Array<[typeof view, string]>;
+  const visible = (view === "archive" ? archivedChats : active).filter(
     (c) =>
-      (!onlyWaiting || c.waiting?.length) &&
+      (view !== "waiting" || c.waiting?.length) &&
       (!q || c.name.toLowerCase().includes(q) || c.preview.toLowerCase().includes(q) || (qDigits && c.phone.includes(qDigits)))
   );
   // Bila chat WhatsApp tidak terbaca, semua tiket menunggu tetap bisa dijangkau dari sini.
@@ -431,15 +474,15 @@ export default function Inbox({
             />
           </label>
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5" role="group" aria-label="Saring chat">
-            {[false, true].map((value) => (
+            {tabs.map(([value, label]) => (
               <button
-                key={String(value)}
+                key={value}
                 type="button"
-                aria-pressed={onlyWaiting === value}
-                onClick={() => setOnlyWaiting(value)}
-                className={`rounded-full border px-3 py-1 text-xs font-semibold ${onlyWaiting === value ? "border-cocoa-600 bg-cocoa-600 text-white" : "border-cream-200 bg-white text-cocoa-800"}`}
+                aria-pressed={view === value}
+                onClick={() => setView(value)}
+                className={`rounded-full border px-3 py-1 text-xs font-semibold ${view === value ? "border-cocoa-600 bg-cocoa-600 text-white" : "border-cream-200 bg-white text-cocoa-800"}`}
               >
-                {value ? `Menunggu jawaban (${waitingCount})` : `Semua${chats ? ` (${chats.length})` : ""}`}
+                {label}
               </button>
             ))}
           </div>
@@ -449,7 +492,7 @@ export default function Inbox({
           {!chats && !error && <li className="p-3 text-sm text-cocoa-600">Memuat chat WhatsApp...</li>}
           {chats && visible.length === 0 && (
             <li className="p-3 text-sm text-cocoa-600">
-              {q ? "Tidak ada chat yang cocok." : onlyWaiting ? "Tidak ada chat yang menunggu jawaban Anda." : "Belum ada chat."}
+              {q ? "Tidak ada chat yang cocok." : view === "waiting" ? "Tidak ada chat yang menunggu jawaban Anda." : view === "archive" ? "Arsip kosong." : "Belum ada chat."}
             </li>
           )}
           {visible.map((c) => (
@@ -513,6 +556,8 @@ export default function Inbox({
             id={selectedId}
             outbox={outbox}
             waiting={chats?.find((c) => c.id === selectedId)?.waiting || []}
+            archived={chats?.find((c) => c.id === selectedId)?.dashArchived}
+            onArchive={archiveChat}
             requestConfirm={requestConfirm}
             onSend={onSend}
             onDismiss={onDismiss}

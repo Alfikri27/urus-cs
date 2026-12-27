@@ -81,6 +81,8 @@ export function createUrusCsMcp(load: SnapshotLoader = loadSnapshotFile): McpSer
             inbox: s.inbox ?? null,
             accounts: countStatus(s.accounts),
             products: s.products ? s.products.length : null,
+            archivedProducts: s.products ? s.products.filter((p) => p.archived === true).length : null,
+            categories: s.categories ?? null,
             faqs: sum((p) => p.faqCount),
             airinFaqs: sum((p) => p.airinFaqCount),
             learnedFaqs: sum((p) => p.learnedFaqCount),
@@ -97,7 +99,7 @@ export function createUrusCsMcp(load: SnapshotLoader = loadSnapshotFile): McpSer
       },
       {
         name: "urus_cs_products",
-        description: "Folder produk: FAQ, ukuran referensi, judul bahan belajar, dan angka chat dari snapshot, tanpa isi referensi atau data sensitif.",
+        description: "Folder produk: kategori, status arsip, FAQ, ukuran referensi, judul bahan belajar, dan angka chat dari snapshot, tanpa isi referensi atau data sensitif.",
         inputSchema: pageArgs,
         handler: listTool((s) => s.products),
       },

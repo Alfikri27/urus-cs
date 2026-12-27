@@ -4,18 +4,25 @@ import { readSource, type SourceResult } from "@/lib/server/read-source";
 import { extractLinks, fallbackSummary, geminiKey, guessProduct, isMaterial, teach, type Draft, type LinkResult, type TeachInput } from "@/lib/server/teach";
 import { bridgeFetch } from "@/lib/server/bridge";
 import { parseImages, type ChatImage } from "@/lib/server/images";
+import type { Category } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-async function productList(): Promise<Array<TeachInput["products"][number] & { visibility: string }> | null> {
+async function productList(): Promise<{
+  products: Array<TeachInput["products"][number] & { visibility: string }>;
+  categories: Category[];
+} | null> {
   try {
     const res = await bridgeFetch("/api/dashboard/products", {}, 9000);
     const list = res.data.products;
-    return res.status === 200 && Array.isArray(list)
-      ? list.map((p: { id: string; name: string; visibility: string }) => ({ id: p.id, name: p.name, visibility: p.visibility }))
-      : null;
+    if (res.status !== 200 || !Array.isArray(list)) return null;
+    // Folder terarsip tidak ditawarkan sebagai tujuan simpan.
+    const products = list
+      .filter((p: { archived?: boolean }) => p.archived !== true)
+      .map((p: { id: string; name: string; visibility: string }) => ({ id: p.id, name: p.name, visibility: p.visibility }));
+    return { products, categories: Array.isArray(res.data.categories) ? (res.data.categories as Category[]) : [] };
   } catch {
     return null;
   }
@@ -52,7 +59,7 @@ async function run({ message, history, draft, linkLog, images }: Request_, stage
   const deadline = Date.now() + 54_000;
   const links = extractLinks(message);
   if (links.length) stage("reading");
-  const [products, results] = await Promise.all([
+  const [folderData, results] = await Promise.all([
     productList(),
     Promise.all(links.map((link) => readSource(link))),
   ]);
@@ -60,7 +67,8 @@ async function run({ message, history, draft, linkLog, images }: Request_, stage
   const failures = results.flatMap((r) => (r.ok ? [] : [{ url: r.url, reason: r.reason }]));
   const notes = sources.filter((s) => s.note).map((s) => `${s.url}: ${s.note}`);
   const read: LinkResult[] = results.map((r) => ({ url: r.url, ok: r.ok, detail: r.ok ? r.note : r.reason }));
-  const base = { ok: true, failures, notes, products, links: read };
+  const products = folderData?.products ?? null;
+  const base = { ok: true, failures, notes, products, categories: folderData?.categories ?? [], links: read };
 
   // Semua link gagal dan tidak ada teks lain: jangan minta AI "menebak" isinya.
   const ownText = links.reduce((text, link) => text.split(link).join(" "), message).trim();
