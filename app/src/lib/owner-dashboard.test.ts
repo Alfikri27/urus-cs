@@ -6,7 +6,7 @@ import { checkCredentials, createSessionToken, verifySessionToken } from "./serv
 import { requireOwner } from "./server/guard";
 import { htmlToText, readSource } from "./server/read-source";
 import { assertSafeUrl, isBlockedIp, safeFetch, type RawResponse, type Transport } from "./server/safe-fetch";
-import { extractLinks, parseTeachJson } from "./server/teach";
+import { extractLinks, parseTeachJson, teach } from "./server/teach";
 import { bridgeFetch, BridgeUnavailable, isAllowedProxy } from "./server/bridge";
 import type { ProductProfile } from "./types";
 
@@ -178,6 +178,17 @@ test("proxy hanya meneruskan endpoint yang dipakai dashboard", () => {
   assert.equal(isAllowedProxy("POST", "references"), false);
   assert.equal(isAllowedProxy("POST", "send"), false);
   assert.equal(isAllowedProxy("POST", "tickets/t-1/reply"), true);
+  assert.equal(isAllowedProxy("POST", "tickets/t-1/send"), true);
+  assert.equal(isAllowedProxy("GET", "tickets/t-1/send"), false);
+  assert.equal(isAllowedProxy("POST", "tickets/t-1/send/x"), false);
+  const chat = "a".repeat(24);
+  assert.equal(isAllowedProxy("GET", "chats"), true);
+  assert.equal(isAllowedProxy("GET", `chats/${chat}`), true);
+  assert.equal(isAllowedProxy("POST", `chats/${chat}/send`), true);
+  assert.equal(isAllowedProxy("GET", "tickets/t-1/chat"), true);
+  assert.equal(isAllowedProxy("GET", "chats/628111000111@c.us"), false);
+  assert.equal(isAllowedProxy("POST", "chats/628111000111/send"), false);
+  assert.equal(isAllowedProxy("GET", "chats-summary"), false);
   for (const [method, path] of [
     ["DELETE", "products/a"], ["POST", "products"], ["GET", "../health"], ["POST", "settings/gemini-key"],
   ]) {
@@ -199,4 +210,80 @@ test("folder worker dan statistik Airin disatukan; produk luar jadi folder sendi
   ] as ProductProfile[];
   const folders = mergeFolders(products, stats);
   assert.deepEqual(folders.map((f) => [f.key, Boolean(f.stats)]), [["urus-absenku", true], ["lain", false], ["other:urus-notaku", true]]);
+});
+
+// ---------- chat ajar: ringkasan wajib, alasan link, repo pemilik ----------
+const gemini = (...answers: Array<object | null>) => {
+  const bodies: string[] = [];
+  const impl = (async (_url: string, init: { body: string }) => {
+    bodies.push(init.body);
+    const next = answers.length > 1 ? answers.shift() : answers[0];
+    if (!next) return new Response("{}", { status: 503 });
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(next) }] } }] }));
+  }) as unknown as typeof fetch;
+  return { impl, bodies };
+};
+const notaku = {
+  ok: true as const,
+  url: "https://contoh.com/urusnotaku",
+  title: "Urus Notaku: nota manual jadi Excel",
+  text: "Foto nota tulis tangan, isinya terbaca.\nSekali bayar Rp79.000 untuk 2 perangkat.\nCoba 10 nota gratis sebelum membayar.",
+  partial: false,
+  note: "",
+};
+const teachInput = { message: `${notaku.url} Pelajari`, history: [], products: [{ id: "a", name: "Urus Absenku" }], sources: [notaku], draft: null };
+const claim = { reply: "Baik, saya sudah mempelajari informasi tentang Urus Notaku.", action: "answer" };
+
+test("jawaban tanpa ringkasan diminta ulang dengan instruksi tegas", async () => {
+  const g = gemini(claim, { reply: "Ini drafnya", action: "draft", title: "Urus Notaku", summary: "- Foto nota jadi Excel\n- Sekali bayar Rp79.000 untuk 2 perangkat\n- Coba 10 nota gratis", productId: null });
+  const out = await teach(teachInput, "Pelajari", "k", g.impl);
+  assert.equal(g.bodies.length, 2);
+  assert.match(g.bodies[1], /WAJIB: ini bahan belajar/);
+  assert.match(out?.draft?.summary || "", /Rp79\.000/);
+  assert.equal(out?.draft?.newProductName, "Urus Notaku");
+});
+
+test("Gemini tetap tanpa ringkasan atau mati -> ringkasan dari teks sumber", async () => {
+  for (const g of [gemini(claim), gemini(null)]) {
+    const out = await teach(teachInput, "Pelajari", "k", g.impl);
+    assert.match(out?.draft?.summary || "", /Rp79\.000/);
+    assert.doesNotMatch(out?.reply || "", /sudah mempelajari/);
+  }
+});
+
+test("tanpa bahan: tidak boleh mengklaim belajar atau tidak bisa membuka link", async () => {
+  const input = { ...teachInput, message: "kenapa?", sources: [], linkLog: [{ url: "https://github.com/o/x", ok: false, detail: "Repo tidak ditemukan." }] };
+  const g = gemini({ reply: "Maaf, saya tidak bisa mengakses tautan eksternal secara langsung.", action: "answer" });
+  const out = await teach(input, "kenapa?", "k", g.impl);
+  assert.match(out?.reply || "", /Repo tidak ditemukan/);
+  assert.doesNotMatch(out?.reply || "", /tautan eksternal/);
+  assert.match(g.bodies[0], /HASIL BACA LINK/);
+  const learned = await teach({ ...input, linkLog: [] }, "halo", "k", gemini(claim).impl);
+  assert.doesNotMatch(learned?.reply || "", /sudah mempelajari/);
+});
+
+test("repo pemilik dibaca lewat bridge; gagal dibedakan; tanpa bridge jalur publik", async () => {
+  const noFetch = async () => {
+    throw new Error("jalur publik tidak boleh dipakai");
+  };
+  const read = (data: Record<string, unknown>) => readSource("https://github.com/o/nota.git", noFetch, async () => data);
+  const good = await read({ ok: true, private: true, repo: "o/nota", files: ["README.md"], text: "Nota. api_key=abcdef123456", partial: true });
+  assert.ok(good.ok);
+  assert.match(good.ok ? good.note : "", /privat milik Anda.*Batas ukuran/);
+  assert.doesNotMatch(good.ok ? good.text : "", /abcdef123456/);
+  const missing = await read({ ok: false, code: "not_found", error: "Repo o/nota tidak ditemukan.", suggestions: ["o/nota-redesign"] });
+  assert.match(missing.ok ? "" : missing.reason, /tidak ditemukan.*belum saya baca.*o\/nota-redesign/);
+  const denied = await read({ ok: false, code: "forbidden", error: "Repo o/nota tidak bisa diakses." });
+  assert.match(denied.ok ? "" : denied.reason, /tidak bisa diakses/);
+
+  const publicPage = async (url: string) => ({
+    finalUrl: url, status: 200, contentType: "application/json", truncated: false,
+    text: url.endsWith("/readme") ? "Isi README publik" : '{"private":false}',
+  });
+  for (const reader of [async () => ({ ok: false, code: "not_owned" }), async () => Promise.reject(new Error("mati"))]) {
+    const result = await readSource("https://github.com/o/umum", publicPage, reader);
+    assert.match(result.ok ? result.text : "", /README publik/);
+  }
+  const secret = await readSource("https://github.com/o/r/blob/main/.env", noFetch, async () => ({ ok: true, text: "X" }));
+  assert.equal(secret.ok, false);
 });

@@ -18,9 +18,9 @@ function Rows({ rows }: { rows: Array<[string, string]> }) {
   return (
     <dl className="divide-y divide-cream-200 text-sm">
       {rows.map(([label, value]) => (
-        <div key={label} className="flex flex-col gap-0.5 py-2 sm:flex-row sm:gap-4">
-          <dt className="shrink-0 text-cocoa-600 sm:w-48">{label}</dt>
-          <dd className="min-w-0 break-words text-cocoa-900">{value}</dd>
+        <div key={label} className="flex items-baseline gap-3 py-2">
+          <dt className="w-2/5 shrink-0 text-cocoa-600 sm:w-56">{label}</dt>
+          <dd className="min-w-0 flex-1 break-words text-cocoa-900">{value}</dd>
         </div>
       ))}
     </dl>
@@ -28,33 +28,21 @@ function Rows({ rows }: { rows: Array<[string, string]> }) {
 }
 
 // Hanya baca: mengubah perilaku CS Airin tidak dilakukan dari dashboard.
+// Arsip pengaturan worker lama (archivedWorker) tetap tersimpan, hanya tidak ditampilkan.
 export default function SimpleSettings({ settings }: { settings: DashboardSettings }) {
-  const { airin, archivedWorker } = settings;
+  const { airin } = settings;
   return (
-    <div className="space-y-4">
-      <section className="rounded-2xl border border-cream-200 bg-white p-4 sm:p-5">
-        <h2 className="text-base font-bold text-cocoa-900">{airin.csName} (aktif)</h2>
-        <p className="mb-2 text-xs text-cocoa-600">Hanya baca. Ubah di komputer CS.</p>
-        <Rows
-          rows={[
-            ["Balasan FAQ otomatis", onOff(airin.autoReplyFaq)],
-            ["Balasan penahan", onOff(airin.holdingReplyEnabled)],
-            ["Kirim eskalasi (webhook)", airin.webhookEnabled ? `Aktif ke ${airin.webhookHost || "alamat tidak valid"}` : "Mati"],
-            ["Pesan saat cek ke admin", airin.waitingMessage],
-          ]}
-        />
-      </section>
-      <section className="rounded-2xl border border-cream-200 bg-white p-4 sm:p-5">
-        <h2 className="text-base font-bold text-cocoa-900">Arsip pengaturan worker lama</h2>
-        <p className="mb-2 text-xs text-cocoa-600">Disimpan sebagai catatan; tidak berlaku untuk CS Airin.</p>
-        <Rows
-          rows={[
-            ["Jeda balasan otomatis", onOff(archivedWorker.autoReplyPaused)],
-            ["Pesan tunggu", archivedWorker.waitingMessage || "-"],
-            ["Nomor WA pemilik", archivedWorker.ownerWaNumber || "-"],
-          ]}
-        />
-      </section>
-    </div>
+    <section className="rounded-2xl border border-cream-200 bg-white px-3 py-3 sm:px-4" data-testid="settings">
+      <h2 className="text-base font-bold text-cocoa-900">{airin.csName}</h2>
+      <p className="mb-1 text-xs text-cocoa-600">Di halaman ini hanya bisa dilihat. Untuk mengubah, lakukan di komputer CS.</p>
+      <Rows
+        rows={[
+          ["Jawab pertanyaan umum otomatis", onOff(airin.autoReplyFaq)],
+          ["Pesan \"mohon tunggu\"", onOff(airin.holdingReplyEnabled)],
+          ["Teruskan pertanyaan sulit ke admin", onOff(airin.webhookEnabled)],
+          ["Balasan saat dicek ke admin", airin.waitingMessage],
+        ]}
+      />
+    </section>
   );
 }

@@ -28,6 +28,7 @@ export async function POST(req: Request) {
         summary,
         sources: Array.isArray(body?.sources) ? body.sources.slice(0, 3) : [],
         allowOverLimit: body?.allowOverLimit === true,
+        activate: body?.activate === true,
       }),
     });
     return json(res.data, res.status);

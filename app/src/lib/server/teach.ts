@@ -15,6 +15,15 @@ export interface TeachInput {
   products: Array<{ id: string; name: string }>;
   sources: Array<Extract<SourceResult, { ok: true }>>;
   draft: Draft | null;
+  linkLog?: LinkResult[];
+  forceDraft?: boolean;
+}
+
+// Hasil nyata server membaca link, disimpan browser dan dikirim lagi pada giliran berikutnya.
+export interface LinkResult {
+  url: string;
+  ok: boolean;
+  detail: string;
 }
 
 export function extractLinks(message: string): string[] {
@@ -35,6 +44,9 @@ Aturan:
 - Kamu tidak bisa menyimpan. Pemilik menyimpan lewat tombol konfirmasi; jangan bilang sudah disimpan.
 - Bila pemilik memberi bahan atau minta revisi draf, action "draft": summary berupa poin fakta ringkas berbahasa Indonesia (maksimal 2500 karakter), title pendek.
 - Bila hanya bertanya atau mengobrol, action "answer" tanpa summary.
+- Jangan pernah berkata "sudah saya pelajari" tanpa action "draft" berisi summary.
+- Link dibaca oleh SERVER, bukan olehmu. Hasilnya ada di blok HASIL BACA LINK. Dilarang menjawab bahwa kamu tidak bisa mengakses/membuka link; bila pemilik bertanya kenapa gagal, jelaskan alasan yang tertulis di blok itu apa adanya, dan jangan mengarang alasan lain.
+- Jangan masukkan kata sandi, token, kunci, atau data pelanggan ke summary.
 Balas JSON: {"reply": string, "action": "draft"|"answer", "productId": string|null, "newProductName": string|null, "title": string, "summary": string}`;
 
 export function parseTeachJson(raw: string, input: TeachInput): { reply: string; draft: Draft | null } | null {
@@ -61,22 +73,27 @@ export function parseTeachJson(raw: string, input: TeachInput): { reply: string;
   };
 }
 
-export async function askGemini(input: TeachInput, key: string, fetchImpl: typeof fetch = fetch) {
+export async function askGemini(input: TeachInput, key: string, fetchImpl: typeof fetch = fetch, deadline = Date.now() + 40_000) {
   const blocks = input.sources.map(
     (s, i) => `--- SUMBER ${i + 1} (${s.url})${s.partial ? " [hanya sebagian terbaca]" : ""} ---\n${s.title}\n${s.text}\n--- AKHIR SUMBER ${i + 1} ---`
   );
   const turn = [
     `DAFTAR PRODUK: ${JSON.stringify(input.products)}`,
     input.draft ? `DRAF SAAT INI (belum disimpan): ${JSON.stringify(input.draft)}` : "",
+    input.linkLog?.length
+      ? `HASIL BACA LINK (dicatat server):\n${input.linkLog.map((l) => `- ${l.url}: ${l.ok ? "BERHASIL dibaca" : "GAGAL dibaca"}. ${l.detail}`).join("\n")}`
+      : "",
     ...blocks,
     `PESAN PEMILIK:\n${input.message}`,
+    input.forceDraft
+      ? 'WAJIB: ini bahan belajar. Balas dengan action "draft". summary harus berisi poin fakta konkret (nama produk, fungsi, harga, ketentuan) yang tertulis di bahan, minimal 4 poin bila bahannya cukup. Jangan hanya mengatakan sudah mempelajari.'
+      : "",
   ]
     .filter(Boolean)
     .join("\n\n");
 
   const primary = process.env.URUS_CS_GEMINI_MODEL || "gemini-3.5-flash-lite";
   // Model kadang 503 (ramai): coba utama, cadangan, lalu utama sekali lagi dalam batas waktu total.
-  const deadline = Date.now() + 40_000;
   for (const model of [primary, "gemini-3.5-flash", primary]) {
     const remaining = deadline - Date.now();
     if (remaining < 3_000) break;
@@ -107,4 +124,93 @@ export async function askGemini(input: TeachInput, key: string, fetchImpl: typeo
     }
   }
   return null;
+}
+
+// ---------- jaminan: bahan yang terbaca selalu berujung ringkasan ----------
+
+/** Bahan = link yang terbaca, atau teks panjang yang bukan pertanyaan. */
+export function isMaterial(ownText: string, sources: TeachInput["sources"]): boolean {
+  return sources.length > 0 || (ownText.length >= 200 && !/\?\s*$/.test(ownText));
+}
+
+const KEY_LINE = /rp\s?\d|harga|gratis|garansi|fitur|bisa|untuk|otomatis|offline|internet|bayar|perangkat/i;
+
+/** Cadangan tanpa AI: kalimat asli dari sumber, yang memuat fakta didahulukan. */
+export function fallbackSummary(ownText: string, sources: TeachInput["sources"]): string {
+  const seen = new Set<string>();
+  const lines = [ownText, ...sources.map((s) => s.text)]
+    .join("\n")
+    .split(/\n+|(?<=[.!?])\s+/)
+    .map((l) => l.replace(/^[\s#>*=-]+/, "").replace(/\s+/g, " ").trim())
+    .filter((l) => l.length >= 15 && l.length <= 300 && !/^[<{}()\[\]]|[{};]\s*$|^(import|export|const|return)\b/.test(l))
+    .filter((l) => !seen.has(l.toLowerCase()) && seen.add(l.toLowerCase()));
+  const picked = new Set([...lines.filter((l) => KEY_LINE.test(l)), ...lines].slice(0, 14));
+  const out = lines.filter((l) => picked.has(l)).map((l) => `- ${l}`).join("\n");
+  return (out || `- ${(ownText || sources[0]?.text || "").slice(0, 600)}`).slice(0, 2500);
+}
+
+/** Folder yang cocok dengan sumber, atau nama produk baru dari judul halaman. */
+export function guessProduct(
+  draft: Draft,
+  input: Pick<TeachInput, "products" | "sources">
+): Draft {
+  if (draft.productId || draft.newProductName) return draft;
+  const flat = (v: string) => v.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const heads = input.sources.filter((s) => !s.title.startsWith("GitHub ")).map((s) => s.title.split(/\s*[:|–—]\s*|\s-\s/)[0].trim());
+  const hay = flat([draft.title, ...input.sources.map((s) => `${s.url} ${s.title}`)].join(" "));
+  const known = input.products.find((p) => hay.includes(flat(p.name.split("·")[0])));
+  if (known) return { ...draft, productId: known.id };
+  const name = heads.find((h) => /^[\p{L}\p{N}][\p{L}\p{N} .&+-]{3,39}$/u.test(h) && h.split(" ").length <= 4);
+  return name ? { ...draft, newProductName: name } : draft;
+}
+
+const CLAIMS_LEARNED = /(sudah|telah)\s+(saya\s+)?(mem|di)?(pelajari|baca|rangkum|pahami)/i;
+const CLAIMS_NO_LINKS = /(tidak|tak|belum)\s+(bisa|dapat|mampu)\s+(secara\s+langsung\s+)?(meng|mem)?(akses|buka|baca|kunjungi)[^.]{0,40}(tautan|link|url|situs|repo|halaman)/i;
+
+export function linkExplanation(log: LinkResult[]): string {
+  return log.map((l) => `${l.url} ${l.ok ? "berhasil dibaca" : "gagal dibaca"}. ${l.detail}`.trim()).join("\n");
+}
+
+export interface TeachAnswer {
+  reply: string;
+  draft: Draft | null;
+}
+
+export async function teach(
+  input: TeachInput,
+  ownText: string,
+  key: string,
+  fetchImpl: typeof fetch = fetch,
+  deadline = Date.now() + 45_000
+): Promise<TeachAnswer | null> {
+  const material = isMaterial(ownText, input.sources);
+  const good = (a: TeachAnswer | null) => Boolean(a?.draft && a.draft.summary.length >= 60);
+  // Percobaan pertama menyisakan waktu untuk satu permintaan ulang yang tegas.
+  let answer = await askGemini(input, key, fetchImpl, material ? deadline - 14_000 : deadline);
+  if (material && !good(answer)) {
+    const retry = await askGemini({ ...input, forceDraft: true }, key, fetchImpl, deadline);
+    if (good(retry)) answer = retry;
+  }
+  if (material && !good(answer)) {
+    const title = input.sources[0]?.title || ownText.slice(0, 60);
+    answer = {
+      reply: "Gemini tidak memberi ringkasan, jadi ini poin yang diambil langsung dari teks sumber. Periksa dulu sebelum disimpan.",
+      draft: {
+        title: title.slice(0, 120),
+        summary: fallbackSummary(ownText, input.sources),
+        productId: null,
+        newProductName: null,
+        sources: input.sources.map((s) => s.url),
+      },
+    };
+  }
+  if (!answer) return null;
+  if (answer.draft) return { reply: answer.reply, draft: guessProduct(answer.draft, input) };
+  if (input.linkLog?.length && CLAIMS_NO_LINKS.test(answer.reply)) {
+    return { reply: `Server sudah mencoba membaca link tersebut:\n${linkExplanation(input.linkLog)}`, draft: null };
+  }
+  if (CLAIMS_LEARNED.test(answer.reply)) {
+    return { reply: "Belum ada ringkasan yang saya buat dari pesan ini. Tempel link atau teks bahannya, lalu akan saya tampilkan poin-poinnya untuk Anda simpan.", draft: null };
+  }
+  return answer;
 }

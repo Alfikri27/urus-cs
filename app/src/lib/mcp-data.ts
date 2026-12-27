@@ -66,7 +66,7 @@ export function createUrusCsMcp(load: SnapshotLoader = loadSnapshotFile): McpSer
       {
         name: "urus_cs_summary",
         description:
-          "Ringkasan Urus CS dari snapshot terakhir: status CS Airin, produk publik/belum didukung, FAQ, bahan belajar, tiket.",
+          "Ringkasan Urus CS dari snapshot terakhir: status CS Airin, produk publik/belum didukung, FAQ, bahan belajar, tiket, jumlah chat WhatsApp.",
         inputSchema: noArgs,
         handler: async () => {
           const s = await read();
@@ -78,6 +78,7 @@ export function createUrusCsMcp(load: SnapshotLoader = loadSnapshotFile): McpSer
             snapshotAt: s.generatedAt,
             note: "Data berasal dari snapshot, bukan kondisi langsung. Nilai null berarti tidak terbaca. Produk internal tidak disertakan.",
             cs: s.cs,
+            inbox: s.inbox ?? null,
             accounts: countStatus(s.accounts),
             products: s.products ? s.products.length : null,
             faqs: sum((p) => p.faqCount),

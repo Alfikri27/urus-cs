@@ -91,8 +91,8 @@ function toTicket(t) {
  */
 export async function buildSnapshot(get = getJson) {
   const read = (path) => get(path).catch(() => null);
-  const [stats, products, tickets, settings] = await Promise.all(
-    ["/api/cs-stats", "/api/dashboard/products", "/api/dashboard/tickets", "/api/dashboard/settings"].map(read)
+  const [stats, products, tickets, settings, inbox] = await Promise.all(
+    ["/api/cs-stats", "/api/dashboard/products", "/api/dashboard/tickets", "/api/dashboard/settings", "/api/dashboard/chats-summary"].map(read)
   );
 
   const productList = list(products?.products);
@@ -104,6 +104,8 @@ export async function buildSnapshot(get = getJson) {
 
   return {
     generatedAt: new Date().toISOString(),
+    // Hanya jumlah; daftar chat, isi, dan nomor tidak pernah diambil.
+    inbox: inbox?.ok ? { chats: num(inbox.chats), groups: num(inbox.groups), unreadChats: num(inbox.unreadChats) } : null,
     cs: stats?.whatsapp
       ? {
           connected: bool(connected),

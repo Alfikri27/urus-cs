@@ -1,11 +1,13 @@
 "use client";
 
 import React, { useState } from "react";
+import { Eye, EyeOff } from "lucide-react";
 import { api } from "@/lib/client";
 
 export default function LoginForm({ configured }: { configured: boolean }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -42,10 +44,29 @@ export default function LoginForm({ configured }: { configured: boolean }) {
           Email
           <input type="email" required autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} className={field} />
         </label>
-        <label className="mt-3 block text-sm font-medium text-cocoa-800">
+        <label htmlFor="login-password" className="mt-3 block text-sm font-medium text-cocoa-800">
           Kata sandi
-          <input type="password" required autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} className={field} />
         </label>
+        <div className="relative mt-1">
+          <input
+            id="login-password"
+            type={showPassword ? "text" : "password"}
+            required
+            autoComplete="current-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            className={`${field.replace("mt-1 ", "")} pr-12`}
+          />
+          <button
+            type="button"
+            onClick={() => setShowPassword((v) => !v)}
+            aria-label={showPassword ? "Sembunyikan kata sandi" : "Tampilkan kata sandi"}
+            aria-pressed={showPassword}
+            className="absolute right-1.5 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-cocoa-600 hover:bg-cream-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-caramel-500 focus-visible:ring-offset-1"
+          >
+            {showPassword ? <EyeOff className="h-5 w-5" aria-hidden="true" /> : <Eye className="h-5 w-5" aria-hidden="true" />}
+          </button>
+        </div>
         {error && <p role="alert" className="mt-3 text-sm text-red-700">{error}</p>}
         <button type="submit" disabled={busy || !configured} className="mt-5 w-full rounded-xl bg-cocoa-600 px-4 py-3 text-sm font-semibold text-white hover:bg-cocoa-800 disabled:opacity-60">
           {busy ? "Memeriksa..." : "Masuk"}

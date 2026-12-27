@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { MessageCircle, Send, X } from "lucide-react";
-import { api, ApiError } from "@/lib/client";
+import { api, apiStream, ApiError } from "@/lib/client";
 import type { ConfirmRequest } from "@/lib/types";
 
 interface Draft {
@@ -17,18 +17,23 @@ type ProductOption = { id: string; name: string; visibility: string };
 
 const NEW_FOLDER = "__baru__";
 
-const unusedNote = (visibility: string) =>
+const unusedNote = (visibility: string, activate: boolean) =>
   visibility === "internal"
     ? "Produk internal: bahan disimpan, tetapi TIDAK dipakai menjawab pelanggan."
     : visibility === "public"
       ? ""
-      : "CS Airin belum melayani produk ini: bahan hanya disimpan di foldernya.";
+      : activate
+        ? "CS Airin akan mengenali produk ini dan memakai bahan ini untuk menjawab pelanggan."
+        : "CS Airin belum melayani produk ini: bahan hanya disimpan di foldernya.";
 
-const options = (m: Message): ProductOption[] => {
-  const list = m.products || [];
-  const name = m.draft?.newProductName;
-  return name ? [...list, { id: NEW_FOLDER, name: `Folder baru: ${name}`, visibility: "unsupported" }] : list;
-};
+const targetOf = (m: Message): ProductOption | undefined =>
+  m.draft?.productId === NEW_FOLDER
+    ? { id: NEW_FOLDER, name: (m.draft.newProductName || "").trim(), visibility: "unsupported" }
+    : m.products?.find((p) => p.id === m.draft?.productId);
+
+// Folder baru diaktifkan secara bawaan; folder lama yang belum dilayani harus dicentang sendiri.
+const willActivate = (m: Message) =>
+  targetOf(m)?.visibility === "unsupported" && (m.activate ?? m.draft?.productId === NEW_FOLDER);
 
 interface Message {
   id: number;
@@ -39,7 +44,11 @@ interface Message {
   draft?: Draft | null;
   products?: ProductOption[] | null;
   status?: "saved" | "cancelled";
+  links?: LinkResult[];
+  activate?: boolean;
 }
+
+type LinkResult = { url: string; ok: boolean; detail: string };
 
 interface ChatResponse {
   reply: string;
@@ -47,6 +56,7 @@ interface ChatResponse {
   failures: Array<{ url: string; reason: string }>;
   notes: string[];
   products: ProductOption[] | null;
+  links?: LinkResult[];
 }
 
 const WELCOME: Message = {
@@ -66,12 +76,13 @@ export default function ChatFab({
   const [messages, setMessages] = useState<Message[]>([WELCOME]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [stage, setStage] = useState("");
   const nextId = useRef(1);
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (open) endRef.current?.scrollIntoView({ block: "end" });
-  }, [open, messages, sending]);
+  }, [open, messages.length, sending, stage]);
 
   const add = (message: Omit<Message, "id">) => setMessages((all) => [...all, { ...message, id: nextId.current++ }]);
   const patch = (id: number, change: Partial<Message>) =>
@@ -85,13 +96,19 @@ export default function ChatFab({
     add({ role: "user", text });
     setInput("");
     setSending(true);
+    setStage(/https?:\/\//i.test(text) ? "reading" : "");
+    const linkLog = messages.flatMap((m) => m.links || []).slice(-5);
+    const draft = pending?.draft ? { ...pending.draft, productId: pending.draft.productId === NEW_FOLDER ? null : pending.draft.productId } : null;
     try {
-      const data = await api<ChatResponse>("/api/chat", { message: text, history, draft: pending?.draft || null }, 75_000);
+      const data = await apiStream<ChatResponse>("/api/chat", { message: text, history, draft, linkLog }, setStage);
       // Draf baru menggantikan draf lama yang belum disimpan.
       if (data.draft && pending) patch(pending.id, { status: "cancelled" });
-      add({ role: "assistant", text: data.reply, failures: data.failures, notes: data.notes, draft: data.draft, products: data.products });
+      // Produk baru yang disebut draf langsung terpilih sebagai folder baru.
+      const next = data.draft && !data.draft.productId && data.draft.newProductName ? { ...data.draft, productId: NEW_FOLDER } : data.draft;
+      add({ role: "assistant", text: data.reply, failures: data.failures, notes: data.notes, draft: next, products: data.products, links: data.links });
     } catch (err) {
-      add({ role: "assistant", text: err instanceof Error ? err.message : "Gagal memproses." });
+      const links = err instanceof ApiError ? (err.data.links as LinkResult[] | undefined) : undefined;
+      add({ role: "assistant", text: err instanceof Error ? err.message : "Gagal memproses.", links });
       setInput(text);
     } finally {
       setSending(false);
@@ -101,20 +118,26 @@ export default function ChatFab({
   async function save(message: Message, allowOverLimit = false) {
     const draft = message.draft!;
     try {
-      const data = await api<{ duplicate?: boolean; productName: string; visibility: string; usedByAirin: boolean }>("/api/chat/save", {
+      const activate = willActivate(message);
+      const data = await api<{ duplicate?: boolean; registered?: boolean; productName: string; visibility: string; usedByAirin: boolean }>("/api/chat/save", {
         ...draft,
         productId: draft.productId === NEW_FOLDER ? "" : draft.productId,
         newProductName: draft.productId === NEW_FOLDER ? draft.newProductName : "",
         allowOverLimit,
+        activate,
       });
       patch(message.id, { status: "saved" });
       add({
         role: "assistant",
         text: data.duplicate
           ? `Bahan yang sama sudah ada di folder "${data.productName}", jadi tidak ditambahkan lagi.`
-          : data.usedByAirin
-            ? `Tersimpan di folder "${data.productName}" dan sudah masuk referensi CS Airin untuk produk ini (dipakai saat AI menjawab; FAQ otomatis tetap didahulukan).`
-            : `Tersimpan di folder "${data.productName}". ${unusedNote(data.visibility)}`,
+          : data.registered
+            ? `Tersimpan. CS Airin sekarang mengenali "${data.productName}" dan memakai bahan ini saat pelanggan menanyakannya.`
+            : data.usedByAirin
+              ? `Tersimpan di folder "${data.productName}" dan sudah masuk referensi CS Airin untuk produk ini (dipakai saat AI menjawab; FAQ otomatis tetap didahulukan).`
+              : activate
+                ? `Tersimpan di folder "${data.productName}", tetapi belum diaktifkan untuk pelanggan (program di komputer CS perlu dimulai ulang). Setelah itu simpan lagi.`
+                : `Tersimpan di folder "${data.productName}". ${unusedNote(data.visibility, false)}`,
       });
       onSaved();
     } catch (err) {
@@ -142,7 +165,7 @@ export default function ChatFab({
         data-testid="fab-chat-gemini"
         aria-label="Chat Gemini"
         onClick={() => setOpen(true)}
-        className="fixed right-4 bottom-[calc(92px+env(safe-area-inset-bottom,0px))] z-30 grid h-13 w-13 place-items-center rounded-full bg-[#6b4423] text-[#fffaf1] shadow-lg lg:right-6 lg:bottom-6"
+        className="fixed right-2 bottom-[calc(5px+env(safe-area-inset-bottom,0px))] z-30 grid h-12 w-12 place-items-center rounded-full bg-[#6b4423] text-[#fffaf1] shadow-lg lg:right-6 lg:bottom-6"
       >
         <MessageCircle className="h-6 w-6" aria-hidden="true" />
       </button>
@@ -181,32 +204,52 @@ export default function ChatFab({
               ))}
               {m.draft && (
                 <div className="mt-2 rounded-xl border border-sand-300 bg-cream-50 p-3">
+                  <p className="text-[11px] font-semibold text-cocoa-600 uppercase">Yang dipelajari</p>
                   <p className="font-semibold break-words">{m.draft.title}</p>
                   <p className="mt-1 max-h-52 overflow-y-auto text-[13px] whitespace-pre-wrap break-words">{m.draft.summary}</p>
                   {m.status ? (
                     <p className="mt-2 text-xs font-semibold text-cocoa-600">{m.status === "saved" ? "Sudah disimpan." : "Draf tidak dipakai."}</p>
-                  ) : !m.products?.length ? (
-                    <p className="mt-2 text-xs text-red-800">CS Airin tidak terhubung; draf belum bisa disimpan.</p>
                   ) : (
                     <>
-                      <p className="mt-2 text-xs font-semibold">Simpan ke folder mana?</p>
-                      <div className="mt-1 flex flex-wrap gap-1.5">
-                        {options(m).map((p) => (
-                          <button
-                            key={p.id}
-                            type="button"
-                            aria-pressed={m.draft!.productId === p.id}
-                            onClick={() => patch(m.id, { draft: { ...m.draft!, productId: p.id } })}
-                            className={`rounded-full border px-3 py-1.5 text-left text-xs ${m.draft!.productId === p.id ? "border-cocoa-600 bg-cocoa-600 text-white" : "border-cream-200 bg-white"}`}
-                          >
-                            {p.name}
-                          </button>
-                        ))}
-                      </div>
-                      {m.draft.productId && unusedNote(options(m).find((p) => p.id === m.draft!.productId)?.visibility || "public") && (
-                        <p className="mt-2 text-xs text-amber-800">
-                          {unusedNote(options(m).find((p) => p.id === m.draft!.productId)!.visibility)}
-                        </p>
+                      {!m.products?.length ? (
+                        <p className="mt-2 text-xs text-red-800">CS Airin tidak terhubung; draf belum bisa disimpan.</p>
+                      ) : (
+                        <>
+                          <p className="mt-2 text-xs font-semibold">Simpan ke folder mana?</p>
+                          <div className="mt-1 flex flex-wrap gap-1.5">
+                            {[...m.products, { id: NEW_FOLDER, name: "+ Folder baru", visibility: "unsupported" }].map((p) => (
+                              <button
+                                key={p.id}
+                                type="button"
+                                aria-pressed={m.draft!.productId === p.id}
+                                onClick={() => patch(m.id, { draft: { ...m.draft!, productId: p.id }, activate: undefined })}
+                                className={`rounded-full border px-3 py-1.5 text-left text-xs ${m.draft!.productId === p.id ? "border-cocoa-600 bg-cocoa-600 text-white" : "border-cream-200 bg-white"}`}
+                              >
+                                {p.name}
+                              </button>
+                            ))}
+                          </div>
+                          {m.draft.productId === NEW_FOLDER && (
+                            <input
+                              type="text"
+                              value={m.draft.newProductName || ""}
+                              maxLength={60}
+                              onChange={(e) => patch(m.id, { draft: { ...m.draft!, newProductName: e.target.value } })}
+                              placeholder="Nama produk baru"
+                              aria-label="Nama produk baru"
+                              className="mt-2 w-full rounded-xl border border-cream-200 bg-white px-3 py-2 text-base outline-none focus:border-caramel-500 sm:text-sm"
+                            />
+                          )}
+                          {targetOf(m)?.visibility === "unsupported" && (
+                            <label className="mt-2 flex items-center gap-2 text-xs font-medium">
+                              <input type="checkbox" checked={willActivate(m)} onChange={(e) => patch(m.id, { activate: e.target.checked })} />
+                              Layani pelanggan untuk produk ini
+                            </label>
+                          )}
+                          {targetOf(m) && unusedNote(targetOf(m)!.visibility, willActivate(m)) && (
+                            <p className="mt-2 text-xs text-amber-800">{unusedNote(targetOf(m)!.visibility, willActivate(m))}</p>
+                          )}
+                        </>
                       )}
                       <div className="mt-3 flex justify-end gap-2">
                         <button type="button" onClick={() => patch(m.id, { status: "cancelled" })} className="rounded-xl border border-cream-200 bg-white px-3 py-2 text-xs font-medium">
@@ -214,11 +257,11 @@ export default function ChatFab({
                         </button>
                         <button
                           type="button"
-                          disabled={!m.draft.productId}
+                          disabled={!targetOf(m)?.name}
                           onClick={() =>
                             requestConfirm({
                               title: "Simpan bahan belajar?",
-                              message: `"${m.draft!.title}" ditambahkan ke folder "${options(m).find((p) => p.id === m.draft!.productId)?.name}". Referensi dan FAQ lama tetap ada.`,
+                              message: `"${m.draft!.title}" ditambahkan ke folder "${targetOf(m)!.name}". Referensi dan FAQ lama tetap ada. ${unusedNote(targetOf(m)!.visibility, willActivate(m))}`,
                               confirmLabel: "Simpan",
                               onConfirm: () => save(m),
                             })
@@ -235,7 +278,11 @@ export default function ChatFab({
             </div>
           </div>
         ))}
-        {sending && <p className="text-xs text-cocoa-600">Membaca dan merangkum...</p>}
+        {sending && (
+          <p role="status" data-testid="chat-progress" className="animate-pulse text-xs font-semibold text-cocoa-600">
+            {stage === "reading" ? "Membaca link..." : stage === "summarizing" ? "Merangkum..." : "Memproses..."}
+          </p>
+        )}
         <div ref={endRef} />
       </div>
 

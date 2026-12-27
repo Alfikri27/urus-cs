@@ -1,5 +1,7 @@
 // Membaca isi link pemilik menjadi teks polos. Bila tidak terbaca, bilang apa adanya.
+import { bridgeFetch } from "./bridge";
 import { FetchRejected, safeFetch, type SafeFetchResult } from "./safe-fetch";
+import { isSecretPath, scrubSecrets } from "./scrub";
 
 export const MAX_SOURCE_CHARS = 20_000;
 
@@ -62,20 +64,78 @@ function statusReason(status: number): string {
 
 const SOCIAL = /(^|\.)(instagram|facebook|fb|tiktok|x|twitter|threads|linkedin)\.(com|net|watch)$/i;
 
-async function readGithub(url: URL, fetcher: Fetcher): Promise<SourceResult | null> {
+// Jawaban bridge CS Airin (gh CLI di komputer CS, hanya GET).
+export type RepoReader = (query: { owner: string; repo: string; file: string; ref: string }) => Promise<Record<string, unknown>>;
+
+const bridgeRepo: RepoReader = async (query) => {
+  const res = await bridgeFetch(`/api/dashboard/github?${new URLSearchParams(query)}`, {}, 25_000);
+  if (res.status !== 200) throw new Error("bridge github tidak tersedia");
+  return res.data;
+};
+
+// Repo milik pemilik. null = bukan urusan akses pemilik / tidak tersedia, pakai jalur publik.
+async function readOwnGithub(
+  link: string,
+  query: Parameters<RepoReader>[0],
+  reader: RepoReader
+): Promise<{ result: SourceResult | null; unavailable: boolean }> {
+  let data: Record<string, unknown>;
+  try {
+    data = await reader(query);
+  } catch {
+    return { result: null, unavailable: true };
+  }
+  if (data.ok === true && typeof data.text === "string") {
+    const files = Array.isArray(data.files) ? data.files.map(String) : [];
+    const note = [
+      data.private ? "Repo privat milik Anda berhasil dibaca (hanya-baca, lewat komputer CS)." : "Repo milik Anda dibaca (hanya-baca, lewat komputer CS).",
+      files.length ? `Berkas: ${files.join(", ")}.` : "",
+      data.partial ? "Batas ukuran: hanya sebagian isi repo yang dibaca." : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    return {
+      unavailable: false,
+      result: {
+        ok: true,
+        url: link,
+        title: `GitHub ${String(data.repo || `${query.owner}/${query.repo}`)}`,
+        text: scrubSecrets(data.text).slice(0, MAX_SOURCE_CHARS),
+        partial: data.partial === true,
+        note,
+      },
+    };
+  }
+  const code = String(data.code || "");
+  if (!["not_found", "forbidden", "empty", "blocked"].includes(code)) {
+    return { result: null, unavailable: code !== "not_owned" };
+  }
+  const similar = Array.isArray(data.suggestions) ? data.suggestions.map((s) => `https://github.com/${String(s)}`) : [];
+  const hint = similar.length ? ` Repo Anda yang namanya mirip (belum saya baca): ${similar.join(" , ")} . Kirim linknya bila itu yang dimaksud.` : "";
+  return { unavailable: false, result: { ok: false, url: link, reason: `${String(data.error || "Repo tidak bisa dibaca.")}${hint}` } };
+}
+
+async function readGithub(url: URL, fetcher: Fetcher, reader: RepoReader): Promise<SourceResult | null> {
   const [owner, repo, kind, ref, ...rest] = url.pathname.split("/").filter(Boolean);
   if (!owner || !repo) return null;
   const name = repo.replace(/\.git$/, "");
   const link = url.toString();
+  if (kind && kind !== "blob" && kind !== "tree") return null; // issues, wiki, dsb.: baca sebagai halaman biasa
+
+  const file = kind === "blob" ? rest.join("/") : "";
+  if (file && isSecretPath(file)) return { ok: false, url: link, reason: "Berkas rahasia/kunci tidak boleh dibaca." };
+  const own = await readOwnGithub(link, { owner, repo: name, file, ref: kind ? ref || "" : "" }, reader);
+  if (own.result) return own.result;
+  const noAccess = own.unavailable ? " Akses repo privat lewat komputer CS sedang tidak tersedia." : "";
 
   if (kind === "blob" && ref && rest.length) {
     const raw = await fetcher(`https://raw.githubusercontent.com/${owner}/${name}/${ref}/${rest.join("/")}`, {
       accept: "text/plain",
     });
-    if (raw.status !== 200) return { ok: false, url: link, reason: "Berkas GitHub tidak ditemukan atau repo privat." };
-    return { ok: true, url: link, title: `${owner}/${name}: ${rest.at(-1)}`, text: raw.text.slice(0, MAX_SOURCE_CHARS), partial: raw.text.length > MAX_SOURCE_CHARS, note: "" };
+    if (raw.status !== 200) return { ok: false, url: link, reason: `Berkas GitHub tidak ditemukan atau repo privat.${noAccess}` };
+    return { ok: true, url: link, title: `${owner}/${name}: ${rest.at(-1)}`, text: scrubSecrets(raw.text).slice(0, MAX_SOURCE_CHARS), partial: raw.text.length > MAX_SOURCE_CHARS, note: "" };
   }
-  if (kind) return null; // issues, wiki, dsb.: baca sebagai halaman biasa
+  if (kind) return null;
 
   const api = `https://api.github.com/repos/${owner}/${name}`;
   const info = await fetcher(api, { accept: "application/vnd.github+json" });
@@ -83,7 +143,7 @@ async function readGithub(url: URL, fetcher: Fetcher): Promise<SourceResult | nu
     return {
       ok: false,
       url: link,
-      reason: info.status === 404 ? "Repo GitHub tidak ditemukan atau privat. Hanya repo publik yang bisa dibaca." : statusReason(info.status),
+      reason: info.status === 404 ? `Repo GitHub tidak ditemukan atau privat (bukan repo publik).${noAccess}` : statusReason(info.status),
     };
   }
   let meta: { private?: boolean; description?: string | null } = {};
@@ -101,18 +161,18 @@ async function readGithub(url: URL, fetcher: Fetcher): Promise<SourceResult | nu
     ok: true,
     url: link,
     title: `GitHub ${owner}/${name}`,
-    text: text.slice(0, MAX_SOURCE_CHARS),
+    text: scrubSecrets(text).slice(0, MAX_SOURCE_CHARS),
     partial: !body || text.length > MAX_SOURCE_CHARS,
     note: body ? "Hanya README dan deskripsi repo yang dibaca." : "README tidak ada; hanya deskripsi repo.",
   };
 }
 
-export async function readSource(link: string, fetcher: Fetcher = safeFetch): Promise<SourceResult> {
+export async function readSource(link: string, fetcher: Fetcher = safeFetch, repoReader: RepoReader = bridgeRepo): Promise<SourceResult> {
   const guarded: Fetcher = (target, options) => fetcher(target, { ...options, blockedHosts: blockedHosts() });
   try {
     const url = new URL(link);
     if (url.hostname.toLowerCase().replace(/^www\./, "") === "github.com") {
-      const result = await readGithub(url, guarded);
+      const result = await readGithub(url, guarded, repoReader);
       if (result) return result;
     }
 

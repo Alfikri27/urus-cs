@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Inbox, LayoutDashboard, LogOut, RefreshCw, Settings } from "lucide-react";
+import { LayoutDashboard, MessagesSquare, LogOut, RefreshCw, Settings } from "lucide-react";
 import type { ConfirmRequest, EscalationTicket, ProductProfile } from "@/lib/types";
 import { api } from "@/lib/client";
 import { mergeFolders, type CsStats } from "@/lib/folders";
@@ -9,6 +9,7 @@ import { formatShortTime } from "@/lib/cs-utils";
 import ConfirmModal from "./ConfirmModal";
 import ChatFab from "./ChatFab";
 import FolderSection from "./FolderSection";
+import Inbox from "./Inbox";
 import SimpleSettings, { type DashboardSettings } from "./SimpleSettings";
 import SimpleTickets from "./SimpleTickets";
 
@@ -16,7 +17,7 @@ type Tab = "home" | "tickets" | "settings";
 
 const NAV = [
   { id: "home", label: "Beranda", icon: LayoutDashboard },
-  { id: "tickets", label: "Tiket", icon: Inbox },
+  { id: "tickets", label: "Chat", icon: MessagesSquare },
   { id: "settings", label: "Pengaturan", icon: Settings },
 ] as const;
 
@@ -39,6 +40,8 @@ async function loadData(): Promise<DashboardData> {
 
 export default function UrusCsApp() {
   const [tab, setTab] = useState<Tab>("home");
+  const [inboxView, setInboxView] = useState<"chat" | "tickets">("chat");
+  const [chatId, setChatId] = useState<string | null>(null);
   // undefined = sedang dimuat, null = tidak terhubung. Tidak pernah diisi data contoh.
   const [data, setData] = useState<DashboardData | null | undefined>(undefined);
   const [dataError, setDataError] = useState("");
@@ -70,7 +73,8 @@ export default function UrusCsApp() {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = setTimeout(() => setToast(null), 4000);
+    // Pesan gagal lebih panjang dan penting, jadi tampil lebih lama.
+    const timer = setTimeout(() => setToast(null), toast.ok ? 4000 : 10000);
     return () => clearTimeout(timer);
   }, [toast]);
 
@@ -88,14 +92,39 @@ export default function UrusCsApp() {
 
   async function replyTicket(ticket: EscalationTicket, answer: string, saveToFaq: boolean) {
     await api(`/api/data/tickets/${encodeURIComponent(ticket.id)}/reply`, { answer, saveToFaq });
-    setToast({ text: "Jawaban disimpan. Kirim balasannya sendiri dari WhatsApp.", ok: true });
+    setToast({ text: "Catatan disimpan. Tidak ada pesan yang dikirim.", ok: true });
     reload();
+  }
+
+  // Gagal = lempar error (tampil sebagai toast); tiket tetap menunggu dan draf tidak hilang.
+  async function sendTicket(ticket: EscalationTicket, answer: string, saveToFaq: boolean) {
+    try {
+      await api(
+        `/api/data/tickets/${encodeURIComponent(ticket.id)}/send`,
+        { answer, saveToFaq, confirmResend: ticket.sendState === "unverified" },
+        65_000
+      );
+      setToast({ text: "Balasan terkirim ke pelanggan lewat WhatsApp.", ok: true });
+    } finally {
+      reload();
+    }
   }
 
   async function dismissTicket(ticket: EscalationTicket) {
     await api(`/api/data/tickets/${encodeURIComponent(ticket.id)}/dismiss`, {});
     setToast({ text: "Tiket diabaikan.", ok: true });
     reload();
+  }
+
+  async function openTicketChat(ticket: EscalationTicket) {
+    try {
+      const { chatId: id } = await api<{ chatId: string }>(`/api/data/tickets/${encodeURIComponent(ticket.id)}/chat`);
+      setChatId(id);
+      setInboxView("chat");
+      setTab("tickets");
+    } catch (err) {
+      setToast({ text: err instanceof Error ? err.message : "Chat tidak bisa dibuka.", ok: false });
+    }
   }
 
   async function logout() {
@@ -145,11 +174,19 @@ export default function UrusCsApp() {
             : `flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium ${active ? "bg-cocoa-600 text-white" : "text-cocoa-800 hover:bg-cream-100"}`
         }
       >
-        <Icon className="h-5 w-5 shrink-0" />
+        <span className="relative shrink-0">
+          <Icon className="h-5 w-5" />
+          {item.id === "tickets" && pending > 0 && (
+            <span
+              data-testid="ticket-badge"
+              aria-label={`${pending} tiket menunggu`}
+              className="absolute -top-1.5 left-3 min-w-4 rounded-full bg-amber-200 px-1 text-center text-[10px] leading-4 font-bold text-amber-950"
+            >
+              {pending > 99 ? "99+" : pending}
+            </span>
+          )}
+        </span>
         <span>{item.label}</span>
-        {item.id === "tickets" && pending > 0 && (
-          <span className="rounded-full bg-amber-100 px-1.5 text-[11px] font-bold text-amber-900">{pending}</span>
-        )}
       </button>
     );
   };
@@ -179,8 +216,8 @@ export default function UrusCsApp() {
         </div>
       </header>
 
-      <main className="pb-44 lg:pb-28 lg:pl-56">
-        <div className="mx-auto max-w-5xl space-y-6 px-4 py-4">
+      <main className={`lg:pr-20 lg:pl-56 ${tab === "tickets" ? "pb-16 lg:pb-0" : "pb-24"}`}>
+        <div className={`mx-auto max-w-5xl px-4 ${tab === "tickets" ? "space-y-2 py-2" : "space-y-4 py-4"}`}>
           {data === null && (
             <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-4">
               <p className="text-sm font-bold text-red-800">Data CS Airin tidak terbaca</p>
@@ -193,11 +230,11 @@ export default function UrusCsApp() {
 
           {tab === "home" && (
             <>
-              <section className="flex items-start gap-3 rounded-2xl border border-cream-200 bg-white p-4" data-testid="wa-status">
-                <span className={`mt-1.5 h-3 w-3 shrink-0 rounded-full ${waTone}`} />
-                <div className="min-w-0">
-                  <p className="text-base font-bold text-cocoa-900">{waTitle}</p>
-                  <p className="text-xs break-words text-cocoa-600">{waDetail}</p>
+              <section className="flex items-center gap-2.5 rounded-xl border border-cream-200 bg-white px-3 py-2" data-testid="wa-status">
+                <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${waTone}`} />
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                  <p className="text-sm font-bold text-cocoa-900">{waTitle}</p>
+                  {waDetail && <p className="text-xs break-words text-cocoa-600">{waDetail}</p>}
                 </div>
               </section>
               <FolderSection folders={folders} />
@@ -211,12 +248,36 @@ export default function UrusCsApp() {
             </>
           )}
 
-          {data && tab !== "settings" && (
+          {tab === "tickets" && (
+            <>
+              <div className="flex gap-1.5" role="group" aria-label="Tampilan chat">
+                {(["chat", "tickets"] as const).map((view) => (
+                  <button
+                    key={view}
+                    type="button"
+                    aria-pressed={inboxView === view}
+                    onClick={() => setInboxView(view)}
+                    className={`rounded-full border px-4 py-1.5 text-sm font-semibold ${inboxView === view ? "border-cocoa-600 bg-cocoa-600 text-white" : "border-cream-200 bg-white text-cocoa-800"}`}
+                  >
+                    {view === "chat" ? "WhatsApp" : `Tiket${pending ? ` (${pending})` : ""}`}
+                  </button>
+                ))}
+              </div>
+              {/* Tetap terpasang saat melihat tiket agar draf dan pengiriman yang berjalan tidak hilang. */}
+              <div className={inboxView === "chat" ? "" : "hidden"}>
+                <Inbox active={inboxView === "chat"} selectedId={chatId} onSelect={setChatId} requestConfirm={setConfirm} />
+              </div>
+            </>
+          )}
+
+          {data && (tab === "home" || (tab === "tickets" && inboxView === "tickets")) && (
             <SimpleTickets
+              onOpenChat={openTicketChat}
               tickets={data.tickets}
               products={data.products}
               requestConfirm={setConfirm}
               onReply={replyTicket}
+              onSend={sendTicket}
               onDismiss={dismissTicket}
             />
           )}
@@ -227,7 +288,7 @@ export default function UrusCsApp() {
       <nav
         aria-label="Menu bawah"
         data-testid="bottom-nav"
-        className="fixed inset-x-0 bottom-0 z-20 flex border-t border-cream-200 bg-white pb-[env(safe-area-inset-bottom,0px)] lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-20 flex border-t border-cream-200 bg-white pr-16 pb-[env(safe-area-inset-bottom,0px)] lg:hidden"
       >
         {NAV.map((item) => navButton(item, true))}
       </nav>

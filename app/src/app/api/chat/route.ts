@@ -1,7 +1,7 @@
 // Chat pemilik: baca link (server-side), rangkum dengan Gemini, hasilkan DRAF. Tidak menyimpan.
 import { json, requireOwner } from "@/lib/server/guard";
 import { readSource, type SourceResult } from "@/lib/server/read-source";
-import { askGemini, extractLinks, geminiKey, type Draft, type TeachInput } from "@/lib/server/teach";
+import { extractLinks, fallbackSummary, geminiKey, guessProduct, isMaterial, teach, type Draft, type LinkResult, type TeachInput } from "@/lib/server/teach";
 import { bridgeFetch } from "@/lib/server/bridge";
 
 export const runtime = "nodejs";
@@ -32,27 +32,24 @@ function cleanDraft(value: unknown): Draft | null {
   };
 }
 
-export async function POST(req: Request) {
-  const denied = requireOwner(req);
-  if (denied) return denied;
+const cleanLog = (value: unknown): LinkResult[] =>
+  (Array.isArray(value) ? value : []).slice(-5).map((l: Partial<LinkResult> | null) => ({
+    url: String(l?.url || "").slice(0, 300),
+    ok: l?.ok === true,
+    detail: String(l?.detail || "").slice(0, 600),
+  }));
 
-  const body = (await req.json().catch(() => null)) as {
-    message?: unknown;
-    history?: unknown;
-    draft?: unknown;
-  } | null;
-  const message = String(body?.message || "").trim();
-  if (!message) return json({ ok: false, error: "Pesan kosong." }, 400);
-  if (message.length > 20_000) return json({ ok: false, error: "Teks terlalu panjang (maks 20.000 karakter)." }, 413);
+interface Request_ {
+  message: string;
+  history: TeachInput["history"];
+  draft: Draft | null;
+  linkLog: LinkResult[];
+}
 
-  const history = (Array.isArray(body?.history) ? body.history : [])
-    .slice(-8)
-    .map((h: { role?: string; text?: string }) => ({
-      role: h?.role === "assistant" ? ("assistant" as const) : ("user" as const),
-      text: String(h?.text || "").slice(0, 2000),
-    }));
-
+async function run({ message, history, draft, linkLog }: Request_, stage: (name: "reading" | "summarizing") => void) {
+  const deadline = Date.now() + 54_000;
   const links = extractLinks(message);
+  if (links.length) stage("reading");
   const [products, results] = await Promise.all([
     productList(),
     Promise.all(links.map((link) => readSource(link))),
@@ -60,34 +57,87 @@ export async function POST(req: Request) {
   const sources = results.filter((r): r is Extract<SourceResult, { ok: true }> => r.ok);
   const failures = results.flatMap((r) => (r.ok ? [] : [{ url: r.url, reason: r.reason }]));
   const notes = sources.filter((s) => s.note).map((s) => `${s.url}: ${s.note}`);
-  const base = { ok: true, failures, notes, products };
+  const read: LinkResult[] = results.map((r) => ({ url: r.url, ok: r.ok, detail: r.ok ? r.note : r.reason }));
+  const base = { ok: true, failures, notes, products, links: read };
 
   // Semua link gagal dan tidak ada teks lain: jangan minta AI "menebak" isinya.
   const ownText = links.reduce((text, link) => text.split(link).join(" "), message).trim();
   if (links.length && !sources.length && ownText.length < 40) {
-    return json({
-      ...base,
-      reply: "Link tersebut tidak bisa saya baca, jadi tidak ada yang saya rangkum. Salin teks isinya ke chat ini kalau mau tetap dipakai.",
-      draft: null,
-    });
+    return {
+      status: 200,
+      data: {
+        ...base,
+        reply: `Link itu belum bisa saya baca, jadi tidak ada yang saya rangkum.\n${failures.map((f) => f.reason).join("\n")}\nSalin teks isinya ke chat ini bila mau tetap dipakai.`,
+        draft: null,
+      },
+    };
   }
 
+  const list = (products || []).map(({ id, name }) => ({ id, name }));
+  if (isMaterial(ownText, sources)) stage("summarizing");
   const key = geminiKey();
   if (!key) {
-    const raw = [ownText, ...sources.map((s) => `${s.title}\n${s.text}`)].filter(Boolean).join("\n\n").slice(0, 4000);
-    return json({
-      ...base,
-      reply: "Gemini belum dikonfigurasi di server web (GEMINI_API_KEY), jadi teks ini tidak saya rangkum. Bila isinya sudah pas, pilih folder lalu simpan apa adanya.",
-      draft: raw.length >= 40
-        ? { title: sources[0]?.title || raw.slice(0, 60), summary: raw, productId: null, sources: sources.map((s) => s.url) }
-        : null,
-    });
+    const draftNoAi = isMaterial(ownText, sources)
+      ? guessProduct(
+          { title: sources[0]?.title || ownText.slice(0, 60), summary: fallbackSummary(ownText, sources), productId: null, sources: sources.map((s) => s.url) },
+          { products: list, sources }
+        )
+      : null;
+    return {
+      status: 200,
+      data: { ...base, reply: "Gemini belum dikonfigurasi di server web (GEMINI_API_KEY). Poin di bawah diambil langsung dari teks, tanpa AI.", draft: draftNoAi },
+    };
   }
 
-  const answer = await askGemini(
-    { message, history, products: (products || []).map(({ id, name }) => ({ id, name })), sources, draft: cleanDraft(body?.draft) },
-    key
+  const answer = await teach(
+    { message, history, products: list, sources, draft, linkLog: [...linkLog, ...read].slice(-5) },
+    ownText,
+    key,
+    fetch,
+    deadline
   );
-  if (!answer) return json({ ok: false, error: "Gemini tidak merespons. Coba lagi sebentar." }, 502);
-  return json({ ...base, ...answer });
+  if (!answer) return { status: 502, data: { ok: false, error: "Gemini tidak merespons. Coba lagi sebentar.", links: read } };
+  return { status: 200, data: { ...base, ...answer } };
+}
+
+export async function POST(req: Request) {
+  const denied = requireOwner(req);
+  if (denied) return denied;
+
+  const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+  const message = String(body?.message || "").trim();
+  if (!message) return json({ ok: false, error: "Pesan kosong." }, 400);
+  if (message.length > 20_000) return json({ ok: false, error: "Teks terlalu panjang (maks 20.000 karakter)." }, 413);
+
+  const input: Request_ = {
+    message,
+    history: (Array.isArray(body?.history) ? body.history : [])
+      .slice(-8)
+      .map((h: { role?: string; text?: string }) => ({
+        role: h?.role === "assistant" ? ("assistant" as const) : ("user" as const),
+        text: String(h?.text || "").slice(0, 2000),
+      })),
+    draft: cleanDraft(body?.draft),
+    linkLog: cleanLog(body?.linkLog),
+  };
+
+  if (body?.stream !== true) {
+    const out = await run(input, () => {});
+    return json(out.data, out.status);
+  }
+
+  // Baris JSON bertahap agar chat bisa menampilkan "Membaca link..." lalu "Merangkum...".
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    async start(controller) {
+      const line = (value: unknown) => controller.enqueue(encoder.encode(`${JSON.stringify(value)}\n`));
+      try {
+        line(await run(input, (stage) => line({ stage })));
+      } catch {
+        line({ status: 500, data: { ok: false, error: "Gagal memproses. Coba lagi." } });
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, { headers: { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store, no-transform" } });
 }

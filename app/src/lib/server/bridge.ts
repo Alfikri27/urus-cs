@@ -45,10 +45,14 @@ export async function bridgeFetch(
   return { status, data };
 }
 
-// Hanya yang dipakai dashboard. Bridge juga punya endpoint kirim WA; jangan pernah diteruskan dari sini.
+// Hanya yang dipakai dashboard. Bridge juga punya endpoint kirim WA bebas (/api/send); jangan pernah diteruskan
+// dari sini. tickets/<id>/send dan chats/<id>/send hanya membalas tiket/chat yang ada; penerimanya ditentukan bridge.
 const ALLOWED: Array<[string, RegExp]> = [
   ["GET", /^(products|tickets|settings)$/],
-  ["POST", /^tickets\/[A-Za-z0-9_-]+\/(reply|dismiss)$/],
+  ["GET", /^chats(\/[a-f0-9]{24})?$/],
+  ["GET", /^tickets\/[A-Za-z0-9_-]+\/chat$/],
+  ["POST", /^chats\/[a-f0-9]{24}\/send$/],
+  ["POST", /^tickets\/[A-Za-z0-9_-]+\/(reply|dismiss|send)$/],
 ];
 
 export function isAllowedProxy(method: string, path: string): boolean {

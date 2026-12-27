@@ -1,0 +1,376 @@
+"use client";
+
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { AlertCircle, ArrowLeft, Check, CheckCheck, Clock, Search, Send, Users } from "lucide-react";
+import { api, ApiError } from "@/lib/client";
+import type { ConfirmRequest, InboxChat, InboxMessage } from "@/lib/types";
+
+const LIST_POLL_MS = 20_000;
+const CHAT_POLL_MS = 10_000;
+const PAGE = 50;
+const MAX_MESSAGES = 200;
+const TZ = "Asia/Jakarta";
+
+const clock = (ts: number) => new Date(ts * 1000).toLocaleTimeString("id-ID", { timeZone: TZ, hour: "2-digit", minute: "2-digit" });
+const dayKey = (ts: number) => new Date(ts * 1000).toLocaleDateString("id-ID", { timeZone: TZ, day: "2-digit", month: "2-digit", year: "numeric" });
+
+function dayLabel(ts: number, short = false): string {
+  if (!ts) return "";
+  const now = Date.now() / 1000;
+  if (dayKey(ts) === dayKey(now)) return short ? clock(ts) : "Hari ini";
+  if (dayKey(ts) === dayKey(now - 86_400)) return "Kemarin";
+  return dayKey(ts);
+}
+
+// Memuat berkala hanya saat halaman terlihat, tanpa permintaan bertumpuk.
+function usePoll(load: () => Promise<void>, ms: number, active: boolean) {
+  useEffect(() => {
+    if (!active) return;
+    let busy = false;
+    const run = () => {
+      if (busy || document.visibilityState !== "visible") return;
+      busy = true;
+      void load().finally(() => {
+        busy = false;
+      });
+    };
+    void load();
+    const timer = setInterval(run, ms);
+    document.addEventListener("visibilitychange", run);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", run);
+    };
+  }, [load, ms, active]);
+}
+
+const errorText = (err: unknown) => (err instanceof Error ? err.message : "Gagal memuat.");
+
+function Avatar({ chat }: { chat: Pick<InboxChat, "name" | "avatar" | "isGroup"> }) {
+  const [broken, setBroken] = useState("");
+  const initials = chat.name.replace(/[^\p{L}\p{N} ]/gu, "").split(" ").filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
+  return (
+    <span className="grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-full bg-cream-200 text-sm font-bold text-cocoa-800">
+      {chat.avatar && broken !== chat.avatar ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={chat.avatar} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setBroken(chat.avatar)} className="h-full w-full object-cover" />
+      ) : chat.isGroup ? (
+        <Users className="h-5 w-5" aria-hidden="true" />
+      ) : (
+        initials || "?"
+      )}
+    </span>
+  );
+}
+
+function Ack({ ack }: { ack: number }) {
+  const [Icon, label, tone] =
+    ack < 0 ? [AlertCircle, "Gagal terkirim", "text-red-700"]
+      : ack === 0 ? [Clock, "Menunggu terkirim", ""]
+        : ack === 1 ? [Check, "Terkirim", ""]
+          : ack === 2 ? [CheckCheck, "Sampai", ""]
+            : [CheckCheck, "Dibaca", "text-sky-600"];
+  return <Icon role="img" aria-label={label} className={`inline h-3.5 w-3.5 shrink-0 ${tone}`} />;
+}
+
+interface Outbox {
+  drafts: Record<string, string>;
+  sending: Record<string, boolean>;
+  errors: Record<string, string>;
+  sentCount: number;
+  setDraft: (id: string, text: string) => void;
+  send: (chat: InboxChat | { id: string; name: string; isGroup: boolean }, text: string) => void;
+}
+
+function useOutbox(requestConfirm: (req: ConfirmRequest) => void): Outbox {
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [sending, setSending] = useState<Record<string, boolean>>({});
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [sentCount, setSentCount] = useState(0);
+  const inFlight = useRef(new Set<string>()); // menahan klik ganda sebelum layar sempat diperbarui
+
+  async function deliver(id: string, name: string, message: string, confirmResend: boolean): Promise<void> {
+    if (inFlight.current.has(id)) return;
+    inFlight.current.add(id);
+    setSending((p) => ({ ...p, [id]: true }));
+    setErrors((p) => ({ ...p, [id]: "" }));
+    try {
+      await api(`/api/data/chats/${id}/send`, { message, confirmResend }, 65_000);
+      setDrafts((p) => ({ ...p, [id]: (p[id] || "").trim() === message ? "" : p[id] }));
+    } catch (err) {
+      setErrors((p) => ({ ...p, [id]: errorText(err) }));
+      // 409 duplicate/unverified = ditahan server; boleh dikirim lagi hanya setelah pemilik mengonfirmasi.
+      if (!confirmResend && err instanceof ApiError && err.status === 409 && (err.data.duplicate || err.data.unverified)) {
+        requestConfirm({
+          title: `Kirim ulang ke ${name}?`,
+          message: `${err.message} Pelanggan bisa menerima pesan yang sama dua kali.`,
+          confirmLabel: "Kirim ulang",
+          variant: "danger",
+          onConfirm: () => deliver(id, name, message, true),
+        });
+      }
+    } finally {
+      inFlight.current.delete(id);
+      setSending((p) => ({ ...p, [id]: false }));
+      setSentCount((n) => n + 1);
+    }
+  }
+
+  return {
+    drafts,
+    sending,
+    errors,
+    sentCount,
+    setDraft: (id, text) => setDrafts((p) => ({ ...p, [id]: text })),
+    send: (chat, text) => {
+      if (text.trim()) void deliver(chat.id, chat.name, text.trim(), false);
+    },
+  };
+}
+
+function Bubble({ message, showSender }: { message: InboxMessage; showSender: boolean }) {
+  const out = message.dir === "out";
+  return (
+    <div className={`flex ${out ? "justify-end" : "justify-start"}`} data-testid="bubble">
+      <div className={`max-w-[85%] min-w-0 rounded-2xl px-3 py-1.5 text-sm text-cocoa-900 shadow-xs ${out ? "rounded-br-sm bg-cream-200" : "rounded-bl-sm bg-white"}`}>
+        {showSender && message.from && <p className="text-xs font-bold break-words text-caramel-600">{message.from}</p>}
+        {message.thumb && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={`data:image/jpeg;base64,${message.thumb}`} alt="" className="my-1 w-40 max-w-full rounded-lg" />
+        )}
+        {message.label && (
+          <p className="text-xs font-semibold break-words text-cocoa-600">
+            {message.label}
+            {message.fileName ? ` ${message.fileName}` : ""}
+          </p>
+        )}
+        {message.text && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{message.text}</p>}
+        <p className="flex items-center justify-end gap-1 text-[10px] text-cocoa-600">
+          {message.ts ? clock(message.ts) : ""}
+          {out && message.ack !== null && <Ack ack={message.ack} />}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+interface ChatData {
+  chat: InboxChat;
+  messages: InboxMessage[];
+  hasMore: boolean;
+}
+
+function Conversation({ id, outbox, active, onBack }: { id: string; outbox: Outbox; active: boolean; onBack: () => void }) {
+  const [data, setData] = useState<ChatData | null>(null);
+  const [error, setError] = useState("");
+  const [limit, setLimit] = useState(PAGE);
+  const scroller = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const { sentCount } = outbox;
+
+  const load = useCallback(async () => {
+    try {
+      setData(await api<ChatData>(`/api/data/chats/${id}?limit=${limit}`));
+      setError("");
+    } catch (err) {
+      setError(errorText(err));
+    }
+    // sentCount ikut agar riwayat segera dimuat ulang setelah mengirim.
+  }, [id, limit, sentCount]); // eslint-disable-line react-hooks/exhaustive-deps
+  usePoll(load, CHAT_POLL_MS, active);
+
+  const lastId = data?.messages.at(-1)?.id;
+  // Status kirim/galat di bawah memperkecil area pesan, jadi posisi bawah disesuaikan juga.
+  const footerState = `${outbox.errors[id] || ""}|${outbox.sending[id] ? 1 : 0}`;
+  useLayoutEffect(() => {
+    if (stick.current && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
+  }, [lastId, footerState, active]);
+
+  const chat = data?.chat;
+  const draft = outbox.drafts[id] || "";
+  const sending = Boolean(outbox.sending[id]);
+  const submit = () => {
+    if (!chat || sending) return;
+    stick.current = true;
+    outbox.send(chat, draft);
+  };
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-cream-100" data-testid="conversation">
+      <div className="flex items-center gap-2 border-b border-cream-200 bg-white px-2 py-2">
+        <button type="button" onClick={onBack} aria-label="Kembali ke daftar chat" className="rounded-xl p-2 text-cocoa-800 hover:bg-cream-100 lg:hidden">
+          <ArrowLeft className="h-5 w-5" />
+        </button>
+        {chat && <Avatar chat={chat} />}
+        <div className="min-w-0">
+          <p className="text-sm font-bold break-words text-cocoa-900">{chat?.name || "Memuat chat..."}</p>
+          {chat?.isGroup && <p className="text-xs text-cocoa-600">Grup</p>}
+        </div>
+      </div>
+
+      <div
+        ref={scroller}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        }}
+        className="min-h-0 flex-1 space-y-1.5 overflow-y-auto px-3 py-3"
+      >
+        {error && <p role="alert" className="rounded-xl bg-red-50 p-2 text-xs break-words text-red-800">{error}</p>}
+        {!data && !error && <p className="text-center text-xs text-cocoa-600">Memuat percakapan...</p>}
+        {data?.hasMore && limit < MAX_MESSAGES && (
+          <button
+            type="button"
+            onClick={() => {
+              stick.current = false;
+              setLimit((n) => Math.min(MAX_MESSAGES, n + PAGE));
+            }}
+            className="mx-auto block rounded-full border border-cream-200 bg-white px-3 py-1.5 text-xs font-medium text-cocoa-700"
+          >
+            Muat pesan sebelumnya
+          </button>
+        )}
+        {data && data.messages.length === 0 && <p className="text-center text-xs text-cocoa-600">Belum ada pesan yang termuat di chat ini.</p>}
+        {data?.messages.map((m, i) => (
+          <React.Fragment key={m.id}>
+            {(i === 0 || dayKey(data.messages[i - 1].ts) !== dayKey(m.ts)) && (
+              <p className="mx-auto w-fit rounded-full bg-white px-3 py-1 text-[11px] font-medium text-cocoa-600">{dayLabel(m.ts)}</p>
+            )}
+            <Bubble message={m} showSender={Boolean(chat?.isGroup)} />
+          </React.Fragment>
+        ))}
+      </div>
+
+      <div className="border-t border-cream-200 bg-white px-2 pt-2 pb-[calc(8px+env(safe-area-inset-bottom,0px))]">
+        {outbox.errors[id] && <p role="alert" data-testid="send-error" className="mb-2 rounded-lg bg-red-50 p-2 text-xs break-words text-red-800">{outbox.errors[id]}</p>}
+        {sending && <p role="status" className="mb-1 animate-pulse text-xs font-semibold text-cocoa-600">Mengirim, menunggu konfirmasi WhatsApp...</p>}
+        {chat && !chat.canSend ? (
+          <p className="py-2 text-center text-xs text-cocoa-600">{chat.sendBlockedReason || "Chat ini tidak bisa dibalas."}</p>
+        ) : (
+          <div className="flex items-end gap-2">
+            <textarea
+              rows={Math.min(5, draft.split("\n").length)}
+              value={draft}
+              readOnly={sending}
+              maxLength={4000}
+              onChange={(e) => outbox.setDraft(id, e.target.value)}
+              onKeyDown={(e) => {
+                // Di layar sentuh, Enter = baris baru seperti WhatsApp.
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !window.matchMedia("(pointer: coarse)").matches) {
+                  e.preventDefault();
+                  submit();
+                }
+              }}
+              placeholder="Ketik pesan"
+              aria-label="Ketik pesan"
+              className="min-w-0 flex-1 resize-none rounded-2xl border border-cream-200 bg-cream-50 px-3.5 py-2.5 text-base text-cocoa-900 outline-none focus:border-caramel-500 sm:text-sm"
+            />
+            <button type="button" onClick={submit} disabled={!chat || !draft.trim() || sending} aria-label="Kirim" className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-cocoa-600 text-white disabled:opacity-50">
+              <Send className="h-5 w-5" />
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default function Inbox({
+  active,
+  selectedId,
+  onSelect,
+  requestConfirm,
+}: {
+  /** false saat pemilik melihat daftar tiket: tidak perlu memuat ulang. */
+  active: boolean;
+  selectedId: string | null;
+  onSelect: (id: string | null) => void;
+  requestConfirm: (req: ConfirmRequest) => void;
+}) {
+  const [chats, setChats] = useState<InboxChat[] | null>(null);
+  const [error, setError] = useState("");
+  const [query, setQuery] = useState("");
+  const outbox = useOutbox(requestConfirm);
+  const { sentCount } = outbox;
+
+  const load = useCallback(async () => {
+    try {
+      setChats((await api<{ chats: InboxChat[] }>("/api/data/chats")).chats);
+      setError("");
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }, [sentCount]); // eslint-disable-line react-hooks/exhaustive-deps
+  usePoll(load, LIST_POLL_MS, active);
+
+  const q = query.trim().toLowerCase();
+  const qDigits = /^[\d\s+()-]+$/.test(q) ? q.replace(/\D/g, "").replace(/^0/, "62") : "";
+  const visible = (chats || []).filter(
+    (c) => !q || c.name.toLowerCase().includes(q) || c.preview.toLowerCase().includes(q) || (qDigits && c.phone.includes(qDigits))
+  );
+
+  return (
+    <div className="flex h-[calc(100dvh-216px)] min-h-72 overflow-hidden rounded-2xl border border-cream-200 bg-white lg:h-[calc(100dvh-150px)]" data-testid="inbox">
+      <div className="flex w-full min-w-0 flex-col lg:w-80 lg:shrink-0 lg:border-r lg:border-cream-200">
+        <div className="border-b border-cream-200 p-2">
+          <label className="flex items-center gap-2 rounded-xl bg-cream-100 px-3 py-2">
+            <Search className="h-4 w-4 shrink-0 text-cocoa-600" aria-hidden="true" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Cari nama atau pesan"
+              aria-label="Cari chat"
+              className="w-full min-w-0 bg-transparent text-base outline-none sm:text-sm"
+            />
+          </label>
+          {chats && <p className="mt-1 px-1 text-[11px] text-cocoa-600">{q ? `${visible.length} dari ${chats.length} chat` : `${chats.length} chat`}</p>}
+        </div>
+        <ul className="min-h-0 flex-1 overflow-y-auto">
+          {error && <li role="alert" className="m-2 rounded-xl bg-red-50 p-3 text-xs break-words text-red-800">{error}</li>}
+          {!chats && !error && <li className="p-3 text-sm text-cocoa-600">Memuat chat WhatsApp...</li>}
+          {chats && visible.length === 0 && <li className="p-3 text-sm text-cocoa-600">{q ? "Tidak ada chat yang cocok." : "Belum ada chat."}</li>}
+          {visible.map((c) => (
+            <li key={c.id} className="[contain-intrinsic-size:auto_68px] [content-visibility:auto]">
+              <button
+                type="button"
+                data-testid="chat-row"
+                onClick={() => onSelect(c.id)}
+                aria-current={c.id === selectedId ? "true" : undefined}
+                className={`flex w-full items-center gap-3 border-b border-cream-100 px-3 py-2.5 text-left ${c.id === selectedId ? "bg-cream-100" : "hover:bg-cream-50"}`}
+              >
+                <Avatar chat={c} />
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-baseline justify-between gap-2">
+                    <span className="truncate text-sm font-bold text-cocoa-900">{c.name}</span>
+                    <span className={`shrink-0 text-[11px] ${c.unread || c.markedUnread ? "font-bold text-caramel-600" : "text-cocoa-600"}`}>{dayLabel(c.ts, true)}</span>
+                  </span>
+                  <span className="flex items-center justify-between gap-2">
+                    <span className="flex min-w-0 items-center gap-1 text-xs text-cocoa-600">
+                      {c.lastFromMe && c.lastAck !== null && <Ack ack={c.lastAck} />}
+                      <span className="truncate">{c.preview}</span>
+                    </span>
+                    {(c.unread > 0 || c.markedUnread) && (
+                      <span aria-label={c.unread ? `${c.unread} belum dibaca` : "Ditandai belum dibaca"} className="min-w-5 shrink-0 rounded-full bg-caramel-600 px-1.5 text-center text-[11px] leading-5 font-bold text-white">
+                        {c.unread > 99 ? "99+" : c.unread || "•"}
+                      </span>
+                    )}
+                  </span>
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      {/* HP: percakapan layar penuh (menutupi menu dan tombol chat Gemini). Desktop: panel kanan. */}
+      <div className={`min-w-0 flex-1 bg-cream-100 ${selectedId ? "fixed inset-0 z-40 lg:static lg:z-auto" : "hidden lg:block"}`}>
+        {selectedId ? (
+          <Conversation key={selectedId} id={selectedId} outbox={outbox} active={active} onBack={() => onSelect(null)} />
+        ) : (
+          <p className="grid h-full place-items-center p-6 text-center text-sm text-cocoa-600">Pilih chat untuk melihat dan membalas.</p>
+        )}
+      </div>
+    </div>
+  );
+}

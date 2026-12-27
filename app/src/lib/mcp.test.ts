@@ -58,6 +58,8 @@ const fake: Record<string, unknown> = {
   "/api/dashboard/settings": { settings: { airin: { csName: "CS Uji", webhookHost: "host-rahasia" } } },
 };
 
+fake["/api/dashboard/chats-summary"] = { ok: true, chats: 9, groups: 1, unreadChats: 2, rahasia: "081234567890" };
+
 const fakeGet = async (path: string) => {
   if (!(path in fake)) throw new Error("tidak tersedia");
   return fake[path];
@@ -126,6 +128,7 @@ test("urus_cs_summary menghitung dari snapshot", async () => {
   assert.equal(data.dataAvailable, true);
   assert.deepEqual(data.accounts, { total: 1, byStatus: { connected: 1 } });
   assert.equal(data.products, 1);
+  assert.deepEqual(data.inbox, { chats: 9, groups: 1, unreadChats: 2 });
   assert.equal(data.faqs, 2);
   assert.equal(data.learnedMaterials, 1);
   assert.equal(data.tickets.byStatus.pending, 1);

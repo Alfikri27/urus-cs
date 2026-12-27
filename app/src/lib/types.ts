@@ -96,6 +96,10 @@ export interface EscalationTicket {
   answeredAt: string | null;
   source?: "worker" | "airin";
   reason?: string;
+  // Diisi bridge; tidak ada pada bridge lama (dianggap belum bisa mengirim).
+  canSend?: boolean;
+  sendBlockedReason?: string;
+  sendState?: "sending" | "unverified";
 }
 
 export type ReplySource =
@@ -217,4 +221,33 @@ export interface ConfirmRequest {
   cancelLabel?: string;
   variant?: "primary" | "danger";
   onConfirm: () => Promise<void> | void;
+}
+
+/** Chat WhatsApp CS Airin untuk inbox pemilik. id buram, bukan nomor. */
+export interface InboxChat {
+  id: string;
+  name: string;
+  phone: string;
+  isGroup: boolean;
+  avatar: string;
+  canSend: boolean;
+  sendBlockedReason?: string;
+  unread: number;
+  markedUnread: boolean;
+  ts: number;
+  preview: string;
+  lastFromMe: boolean;
+  lastAck: number | null;
+}
+
+export interface InboxMessage {
+  id: string;
+  dir: "in" | "out";
+  ts: number;
+  label: string;
+  text: string;
+  ack: number | null;
+  from?: string;
+  fileName?: string;
+  thumb?: string;
 }

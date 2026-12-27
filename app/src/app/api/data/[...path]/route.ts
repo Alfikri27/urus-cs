@@ -4,7 +4,7 @@ import { json, requireOwner } from "@/lib/server/guard";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 30;
+export const maxDuration = 60;
 
 async function proxy(req: Request, context: { params: Promise<{ path: string[] }> }) {
   const denied = requireOwner(req);
@@ -21,11 +21,24 @@ async function proxy(req: Request, context: { params: Promise<{ path: string[] }
     if (body.length > 100_000) return json({ ok: false, error: "Data terlalu besar." }, 413);
   }
 
+  // Kirim WhatsApp bisa menunggu antrean dan verifikasi, jadi diberi waktu lebih lama.
+  const isSend = req.method === "POST" && path.endsWith("/send");
+
+  // Membaca WhatsApp juga lewat antrean yang sama, jadi bisa menunggu pengiriman yang sedang berjalan.
+  const isChat = path.startsWith("chats") || path.endsWith("/chat");
+  const limit = new URL(req.url).searchParams.get("limit") || "";
+  const query = req.method === "GET" && path.startsWith("chats/") && /^\d{1,3}$/.test(limit) ? `?limit=${limit}` : "";
+
   try {
-    const res = await bridgeFetch(`/api/dashboard/${path}`, { method: req.method, body: body || undefined });
+    const res = await bridgeFetch(`/api/dashboard/${path}${query}`, { method: req.method, body: body || undefined }, isSend ? 55_000 : isChat ? 45_000 : undefined);
     return json(res.data, res.status);
   } catch (err) {
-    if (err instanceof BridgeUnavailable) return json({ ok: false, unreachable: true, error: err.message }, 502);
+    if (err instanceof BridgeUnavailable) {
+      const error = isSend
+        ? `${err.message} Status kirim belum pasti: muat ulang, lalu cek chat pelanggan sebelum mengirim ulang.`
+        : err.message;
+      return json({ ok: false, unreachable: true, error }, 502);
+    }
     throw err;
   }
 }

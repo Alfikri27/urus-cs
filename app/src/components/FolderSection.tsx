@@ -7,18 +7,17 @@ import { splitReferences } from "@/lib/references";
 import { formatShortTime } from "@/lib/cs-utils";
 import type { ProductProfile } from "@/lib/types";
 
-const value = (n: number | null | undefined) =>
-  typeof n === "number" ? (
-    <span className="text-xl font-bold text-cocoa-900">{n}</span>
-  ) : (
-    <span className="text-xs font-medium text-cocoa-600">belum tersedia</span>
-  );
+const stat = (label: string, n: number | null | undefined) => (
+  <span className="whitespace-nowrap">
+    {label} <b className="text-cocoa-900">{typeof n === "number" ? n : "–"}</b>
+  </span>
+);
 
 const badge = (folder: Folder) =>
   folder.product?.visibility === "internal"
-    ? "Internal · tidak dipakai ke pelanggan"
+    ? "Internal"
     : folder.kind === "unsupported" || folder.product?.visibility === "unsupported"
-      ? "Belum dilayani CS Airin"
+      ? "Belum dilayani"
       : "";
 
 const materialCount = (product: ProductProfile) =>
@@ -43,53 +42,37 @@ export default function FolderSection({ folders }: { folders: Folder[] }) {
           Belum ada data produk yang bisa dibaca.
         </p>
       )}
-      <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        {folders.map((folder) => (
-          <button
-            key={folder.key}
-            type="button"
-            data-testid="folder-card"
-            onClick={() => setOpenKey(folder.key)}
-            className="min-w-0 rounded-2xl border border-cream-200 bg-white p-4 text-left shadow-2xs transition hover:border-sand-300 hover:bg-cream-50"
-          >
-            <span className="flex items-start gap-2.5">
-              <FolderIcon className="mt-0.5 h-5 w-5 shrink-0 text-caramel-600" />
-              <span className="min-w-0">
-                <span className="block break-words text-sm font-semibold text-cocoa-900">{folder.name}</span>
-                {badge(folder) && (
-                  <span className="mt-1 inline-block rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
-                    {badge(folder)}
+      {folders.length > 0 && (
+        <ul className="mt-2 divide-y divide-cream-200 overflow-hidden rounded-2xl border border-cream-200 bg-white">
+          {folders.map((folder) => (
+            <li key={folder.key}>
+              <button
+                type="button"
+                data-testid="folder-card"
+                onClick={() => setOpenKey(folder.key)}
+                className="flex w-full min-w-0 items-start gap-2.5 px-3 py-2.5 text-left transition hover:bg-cream-50"
+              >
+                <FolderIcon className="mt-0.5 h-5 w-5 shrink-0 text-caramel-600" aria-hidden="true" />
+                <span className="min-w-0 flex-1 md:flex md:items-center md:justify-between md:gap-4">
+                  <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                    <span className="min-w-0 break-words text-sm font-semibold text-cocoa-900">{folder.name}</span>
+                    {badge(folder) && (
+                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap text-amber-900">
+                        {badge(folder)}
+                      </span>
+                    )}
                   </span>
-                )}
-              </span>
-            </span>
-            <span className="mt-3 grid grid-cols-3 gap-2">
-              {(
-                [
-                  ["Chat", folder.stats?.chats],
-                  ["Belum dibalas", folder.stats?.unanswered],
-                  ["Tunggu Anda", folder.stats?.waitingOwner],
-                ] as const
-              ).map(([label, n]) => (
-                <span key={label} className="min-w-0 rounded-xl bg-cream-50 px-2 py-2">
-                  <span className="block min-h-7 leading-tight">{value(n)}</span>
-                  <span className="block text-[11px] leading-tight text-cocoa-600">{label}</span>
+                  <span className="mt-0.5 flex shrink-0 flex-wrap gap-x-3 text-xs text-cocoa-600 md:mt-0">
+                    {stat("Chat", folder.stats?.chats)}
+                    {stat("Belum dibalas", folder.stats?.unanswered)}
+                    {stat("Tunggu Anda", folder.stats?.waitingOwner)}
+                  </span>
                 </span>
-              ))}
-            </span>
-            {folder.product && (
-              <span className="mt-2 block text-xs text-cocoa-800">
-                FAQ Airin {folder.product.airinFaqs?.length || 0} · FAQ arsip {folder.product.autoReplies.length} · Bahan
-                belajar {materialCount(folder.product)}
-              </span>
-            )}
-            <span className="mt-1 block text-xs text-cocoa-600">
-              Aktivitas terakhir:{" "}
-              {folder.stats?.lastActivityAt ? formatShortTime(folder.stats.lastActivityAt) : "belum tersedia"}
-            </span>
-          </button>
-        ))}
-      </div>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       {open && <FolderDetail folder={open} onClose={() => setOpenKey(null)} />}
     </section>
   );
@@ -112,6 +95,15 @@ function FolderDetail({ folder, onClose }: { folder: Folder; onClose: () => void
             <p className="text-xs text-cocoa-600">
               Balasan CS tercatat di log: {typeof folder.stats?.replies === "number" ? folder.stats.replies : "belum tersedia"}
             </p>
+            <p className="text-xs text-cocoa-600">
+              Aktivitas terakhir: {folder.stats?.lastActivityAt ? formatShortTime(folder.stats.lastActivityAt) : "belum tersedia"}
+            </p>
+            {folder.product && (
+              <p className="text-xs text-cocoa-800">
+                FAQ Airin {folder.product.airinFaqs?.length || 0} · FAQ arsip {folder.product.autoReplies.length} · Bahan belajar{" "}
+                {materialCount(folder.product)}
+              </p>
+            )}
           </div>
           <button type="button" onClick={onClose} aria-label="Tutup folder" className="rounded-lg p-2 text-cocoa-600 hover:bg-cream-100">
             <X className="h-5 w-5" />
