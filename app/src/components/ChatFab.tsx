@@ -1,9 +1,13 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { MessageCircle, Send, X } from "lucide-react";
+import { Camera, ImagePlus, MessageCircle, Send, X } from "lucide-react";
 import { api, apiStream, ApiError } from "@/lib/client";
 import type { ConfirmRequest } from "@/lib/types";
+import { compressImage, type PickedImage } from "@/lib/compress-image";
+import { useViewportStyle } from "@/lib/use-viewport";
+
+const MAX_IMAGES = 3;
 
 interface Draft {
   title: string;
@@ -39,6 +43,7 @@ interface Message {
   id: number;
   role: "user" | "assistant";
   text: string;
+  previews?: string[];
   failures?: Array<{ url: string; reason: string }>;
   notes?: string[];
   draft?: Draft | null;
@@ -62,7 +67,7 @@ interface ChatResponse {
 const WELCOME: Message = {
   id: 0,
   role: "assistant",
-  text: "Kirim bahan untuk dipelajari CS: teks biasa, link landing page, GitHub publik, atau media sosial. Saya rangkum dulu, lalu Anda pilih simpan atau batal.",
+  text: "Kirim bahan untuk dipelajari CS: teks, link, tangkapan layar, atau foto. Saya rangkum dulu, lalu Anda pilih simpan atau batal.",
 };
 
 export default function ChatFab({
@@ -77,12 +82,38 @@ export default function ChatFab({
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [stage, setStage] = useState("");
+  const [images, setImages] = useState<PickedImage[]>([]);
+  const [imageError, setImageError] = useState("");
+  const [dragging, setDragging] = useState(false);
+  const viewport = useViewportStyle(640, open);
   const nextId = useRef(1);
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (open) endRef.current?.scrollIntoView({ block: "end" });
-  }, [open, messages.length, sending, stage]);
+  }, [open, messages.length, sending, stage, images.length, viewport?.height]);
+
+  // Halaman di belakang panel layar penuh tidak ikut bergeser saat keyboard terbuka.
+  useEffect(() => {
+    if (!open || window.innerWidth >= 640) return;
+    const before = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = before;
+    };
+  }, [open]);
+
+  async function addImages(files: Iterable<File>) {
+    const picked = [...files].filter((f) => f.type.startsWith("image/"));
+    if (!picked.length) return;
+    setImageError(images.length + picked.length > MAX_IMAGES ? `Maksimal ${MAX_IMAGES} gambar sekali kirim.` : "");
+    try {
+      const next = await Promise.all(picked.slice(0, MAX_IMAGES).map(compressImage));
+      setImages((all) => [...all, ...next].slice(0, MAX_IMAGES));
+    } catch (err) {
+      setImageError(err instanceof Error ? err.message : "Gambar gagal diproses.");
+    }
+  }
 
   const add = (message: Omit<Message, "id">) => setMessages((all) => [...all, { ...message, id: nextId.current++ }]);
   const patch = (id: number, change: Partial<Message>) =>
@@ -90,17 +121,24 @@ export default function ChatFab({
 
   async function send() {
     const text = input.trim();
-    if (!text || sending) return;
+    const attached = images;
+    if ((!text && !attached.length) || sending) return;
     const pending = [...messages].reverse().find((m) => m.draft && !m.status);
     const history = messages.slice(1).slice(-8).map((m) => ({ role: m.role, text: m.text }));
-    add({ role: "user", text });
+    add({ role: "user", text: text || `${attached.length} gambar`, previews: attached.map((i) => i.preview) });
     setInput("");
+    setImages([]);
+    setImageError("");
     setSending(true);
     setStage(/https?:\/\//i.test(text) ? "reading" : "");
     const linkLog = messages.flatMap((m) => m.links || []).slice(-5);
     const draft = pending?.draft ? { ...pending.draft, productId: pending.draft.productId === NEW_FOLDER ? null : pending.draft.productId } : null;
     try {
-      const data = await apiStream<ChatResponse>("/api/chat", { message: text, history, draft, linkLog }, setStage);
+      const data = await apiStream<ChatResponse>(
+        "/api/chat",
+        { message: text, history, draft, linkLog, images: attached.map(({ mimeType, data: base64 }) => ({ mimeType, data: base64 })) },
+        setStage
+      );
       // Draf baru menggantikan draf lama yang belum disimpan.
       if (data.draft && pending) patch(pending.id, { status: "cancelled" });
       // Produk baru yang disebut draf langsung terpilih sebagai folder baru.
@@ -110,6 +148,7 @@ export default function ChatFab({
       const links = err instanceof ApiError ? (err.data.links as LinkResult[] | undefined) : undefined;
       add({ role: "assistant", text: err instanceof Error ? err.message : "Gagal memproses.", links });
       setInput(text);
+      setImages(attached);
     } finally {
       setSending(false);
     }
@@ -165,7 +204,8 @@ export default function ChatFab({
         data-testid="fab-chat-gemini"
         aria-label="Chat Gemini"
         onClick={() => setOpen(true)}
-        className="fixed right-2 bottom-[calc(5px+env(safe-area-inset-bottom,0px))] z-30 grid h-12 w-12 place-items-center rounded-full bg-[#6b4423] text-[#fffaf1] shadow-lg lg:right-6 lg:bottom-6"
+        // Di HP berada di atas menu bawah (tinggi ±57px) dengan jarak 12px.
+        className="fixed right-3 bottom-[calc(69px+env(safe-area-inset-bottom,0px))] z-30 grid h-12 w-12 place-items-center rounded-full bg-[#6b4423] text-[#fffaf1] shadow-lg lg:right-6 lg:bottom-6"
       >
         <MessageCircle className="h-6 w-6" aria-hidden="true" />
       </button>
@@ -177,9 +217,30 @@ export default function ChatFab({
       role="dialog"
       aria-label="Chat Gemini"
       data-testid="chat-panel"
+      style={viewport}
+      onPaste={(e) => {
+        const files = [...e.clipboardData.files];
+        if (files.some((f) => f.type.startsWith("image/"))) {
+          e.preventDefault();
+          void addImages(files);
+        }
+      }}
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragging(false);
+        void addImages([...e.dataTransfer.files]);
+      }}
       className="fixed inset-0 z-40 flex h-dvh flex-col bg-cream-50 sm:inset-auto sm:right-6 sm:bottom-6 sm:h-[min(640px,calc(100dvh-48px))] sm:w-[420px] sm:rounded-2xl sm:border sm:border-cream-200 sm:shadow-2xl"
     >
-      <div className="flex items-center justify-between gap-2 rounded-t-none bg-[#6b4423] px-4 py-3 text-[#fffaf1] sm:rounded-t-2xl">
+      <div className="flex shrink-0 items-center justify-between gap-2 rounded-t-none bg-[#6b4423] px-4 py-3 text-[#fffaf1] sm:rounded-t-2xl">
         <div>
           <h2 className="text-sm font-bold">Ajari CS dengan Gemini</h2>
           <p className="text-xs opacity-80">Hanya pemilik yang bisa memakai</p>
@@ -189,10 +250,18 @@ export default function ChatFab({
         </button>
       </div>
 
-      <div className="flex-1 space-y-3 overflow-y-auto p-3">
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
         {messages.map((m) => (
           <div key={m.id} className={m.role === "user" ? "flex justify-end" : ""}>
             <div className={`max-w-[92%] min-w-0 rounded-2xl px-3.5 py-2.5 text-sm ${m.role === "user" ? "bg-cocoa-600 text-white" : "border border-cream-200 bg-white text-cocoa-900"}`}>
+              {Boolean(m.previews?.length) && (
+                <div className="mb-1.5 flex flex-wrap gap-1.5">
+                  {m.previews!.map((src, i) => (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img key={i} src={src} alt={`Gambar ${i + 1}`} className="h-24 max-w-full rounded-lg object-cover" />
+                  ))}
+                </div>
+              )}
               <p className="whitespace-pre-wrap break-words">{m.text}</p>
               {m.failures?.map((f) => (
                 <p key={f.url} className="mt-2 rounded-lg bg-red-50 p-2 text-xs break-all text-red-800">
@@ -280,7 +349,7 @@ export default function ChatFab({
         ))}
         {sending && (
           <p role="status" data-testid="chat-progress" className="animate-pulse text-xs font-semibold text-cocoa-600">
-            {stage === "reading" ? "Membaca link..." : stage === "summarizing" ? "Merangkum..." : "Memproses..."}
+            {stage === "reading" ? "Membaca link..." : stage === "image" ? "Membaca gambar..." : stage === "summarizing" ? "Merangkum..." : "Memproses..."}
           </p>
         )}
         <div ref={endRef} />
@@ -291,8 +360,49 @@ export default function ChatFab({
           e.preventDefault();
           void send();
         }}
-        className="flex items-end gap-2 border-t border-cream-200 bg-white p-3 pb-[calc(12px+env(safe-area-inset-bottom,0px))] sm:rounded-b-2xl"
+        className="shrink-0 border-t border-cream-200 bg-white p-2 pb-[calc(8px+env(safe-area-inset-bottom,0px))] sm:rounded-b-2xl sm:p-3"
       >
+        {dragging && <p className="mb-2 rounded-xl border-2 border-dashed border-caramel-500 p-3 text-center text-xs font-semibold">Lepas gambar di sini</p>}
+        {imageError && <p role="alert" className="mb-2 text-xs text-red-700">{imageError}</p>}
+        {images.length > 0 && (
+          <div className="mb-2 flex flex-wrap gap-2" data-testid="image-preview">
+            {images.map((image, i) => (
+              <span key={i} className="relative">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={image.preview} alt={`Pratinjau ${i + 1}`} className="h-16 w-16 rounded-lg border border-cream-200 object-cover" />
+                <button
+                  type="button"
+                  onClick={() => setImages((all) => all.filter((_, n) => n !== i))}
+                  aria-label={`Buang gambar ${i + 1}`}
+                  className="absolute -top-1.5 -right-1.5 grid h-6 w-6 place-items-center rounded-full bg-cocoa-800 text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        <div className="flex items-end gap-1.5">
+        {(["gallery", "camera"] as const).map((source) => (
+          <label
+            key={source}
+            className={`grid h-11 w-9 shrink-0 cursor-pointer place-items-center rounded-xl text-cocoa-600 focus-within:ring-2 focus-within:ring-caramel-500 hover:bg-cream-100 ${source === "camera" ? "lg:hidden" : ""}`}
+          >
+            {source === "camera" ? <Camera className="h-5 w-5" aria-hidden="true" /> : <ImagePlus className="h-5 w-5" aria-hidden="true" />}
+            <input
+              type="file"
+              accept="image/*"
+              {...(source === "camera" ? { capture: "environment" as const } : { multiple: true })}
+              aria-label={source === "camera" ? "Ambil foto" : "Pilih gambar"}
+              className="sr-only"
+              onChange={(e) => {
+                const files = [...(e.target.files || [])];
+                e.target.value = "";
+                void addImages(files);
+              }}
+            />
+          </label>
+        ))}
         <textarea
           rows={2}
           value={input}
@@ -303,13 +413,14 @@ export default function ChatFab({
               void send();
             }
           }}
-          placeholder="Tulis info atau tempel link..."
+          placeholder="Info, link, gambar..."
           aria-label="Pesan untuk Gemini"
           className="min-w-0 flex-1 resize-none rounded-xl border border-cream-200 bg-cream-50 px-3 py-2 text-base outline-none focus:border-caramel-500 sm:text-sm"
         />
-        <button type="submit" disabled={!input.trim() || sending} aria-label="Kirim" className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-[#6b4423] text-[#fffaf1] disabled:opacity-50">
+        <button type="submit" disabled={(!input.trim() && !images.length) || sending} aria-label="Kirim" className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-[#6b4423] text-[#fffaf1] disabled:opacity-50">
           <Send className="h-4 w-4" />
         </button>
+        </div>
       </form>
     </div>
   );

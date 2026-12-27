@@ -31,7 +31,8 @@ const fake: Record<string, unknown> = {
         visibility: "public",
         systemPrompt: "prompt-internal",
         productReference: "isi-referensi",
-        learned: [{ title: "Judul", text: "isi-bahan" }],
+        learned: [{ id: "ref_1", title: "Judul", text: "isi-bahan" }],
+        blocks: [{ id: "blok-1", title: "Arsip", text: "isi-blok-rahasia" }],
         airinFaqs: [{ id: "a", question: "Harga?", answer: "hubungi 081234567890" }],
         autoReplies: [
           { id: "f1", source: "manual", question: "Kontak?", answer: "0812-3456-7890 atau toko@contoh.id" },
@@ -139,6 +140,7 @@ test("data pribadi dan rahasia tidak keluar", async () => {
     await call("urus_cs_summary"),
     await call("urus_cs_accounts"),
     await call("urus_cs_products"),
+    await call("urus_cs_materials"),
     await call("urus_cs_tickets"),
   ]);
   for (const secret of [
@@ -146,6 +148,7 @@ test("data pribadi dan rahasia tidak keluar", async () => {
     "Aplikasi Internal",
     "isi-referensi",
     "isi-bahan",
+    "isi-blok-rahasia",
     "host-rahasia",
     "0812-3456-7890",
     "toko@contoh.id",
@@ -175,4 +178,12 @@ test("tanpa snapshot tetap sukses dengan dataAvailable false", async () => {
     assert.equal(data.dataAvailable, false);
     assert.ok(data.note);
   }
+});
+
+test("urus_cs_materials mencerminkan folder dan bahan", async () => {
+  const data = await call("urus_cs_materials");
+  assert.deepEqual(
+    data.items.map((m: { folder: string; title: string; usedByAirin: boolean }) => [m.folder, m.title, m.usedByAirin]),
+    [["Produk", "Judul", true], ["Produk", "Arsip", false]]
+  );
 });

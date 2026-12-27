@@ -11,12 +11,12 @@ interface Props {
   onReply: (ticket: EscalationTicket, answer: string, saveToFaq: boolean) => Promise<void>;
   onSend: (ticket: EscalationTicket, answer: string, saveToFaq: boolean) => Promise<void>;
   onDismiss: (ticket: EscalationTicket) => Promise<void>;
-  onOpenChat: (ticket: EscalationTicket) => Promise<void>;
 }
 
 const isTest = (t: EscalationTicket) => String(t.customerJid || "").startsWith("simulasi");
 
-export default function SimpleTickets({ tickets, products, requestConfirm, onReply, onSend, onDismiss, onOpenChat }: Props) {
+// Hanya untuk tiket yang tidak punya percakapan; tiket lain dijawab langsung di chat.
+export default function SimpleTickets({ tickets, products, requestConfirm, onReply, onSend, onDismiss }: Props) {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [skipFaq, setSkipFaq] = useState<Record<string, boolean>>({});
   const [showTests, setShowTests] = useState(false);
@@ -42,7 +42,6 @@ export default function SimpleTickets({ tickets, products, requestConfirm, onRep
 
   return (
     <section>
-      <h2 className="text-base font-bold text-cocoa-900">Pertanyaan yang perlu dijawab</h2>
       {visible.length === 0 && (
         <p className="mt-3 rounded-2xl border border-cream-200 bg-white p-4 text-sm text-cocoa-600">
           Tidak ada pertanyaan pelanggan yang menunggu.
@@ -100,13 +99,6 @@ export default function SimpleTickets({ tickets, products, requestConfirm, onRep
                 </label>
               )}
               <div className="mt-3 flex flex-wrap justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => void onOpenChat(ticket)}
-                  className="mr-auto rounded-xl border border-sand-300 bg-cream-50 px-4 py-2 text-sm font-semibold text-cocoa-800"
-                >
-                  Buka chat
-                </button>
                 <button
                   type="button"
                   disabled={isSending}

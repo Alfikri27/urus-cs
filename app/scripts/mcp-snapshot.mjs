@@ -29,6 +29,16 @@ function toFaq(f) {
   return { id: safeId(f.id), question: scrubText(f.question), answer: scrubText(f.answer) };
 }
 
+function toMaterial(m, usedByAirin) {
+  return {
+    id: safeId(m.id),
+    title: scrubText(m.title, 120),
+    usedByAirin,
+    chars: typeof m.text === "string" ? m.text.length : 0,
+    createdAt: date(m.createdAt),
+  };
+}
+
 // Folder produk: isi referensi tidak disalin, hanya ukuran dan judulnya.
 function toProduct(p, stats) {
   const faqs = list(p.autoReplies) || [];
@@ -45,6 +55,11 @@ function toProduct(p, stats) {
     reference: { chars: text.length, addedCount: titles.length, addedTitles: titles },
     learnedCount: learned.length,
     learnedTitles: learned.map((r) => scrubText(r.title, 120)),
+    // Judul dan ukuran saja; isi bahan tidak disalin.
+    materials: [
+      ...learned.map((r) => toMaterial(r, p.visibility === "public")),
+      ...(list(p.blocks) || []).map((r) => toMaterial(r, false)),
+    ],
     faqCount: faqs.length,
     learnedFaqCount: faqs.filter((f) => f.source === "learned_wa").length,
     airinFaqCount: (list(p.airinFaqs) || []).length,

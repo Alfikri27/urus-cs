@@ -52,7 +52,9 @@ export interface ProductProfile {
   visibility?: "public" | "internal" | "unsupported";
   airinId?: string | null;
   airinFaqs?: Array<{ id: string; question: string; answer: string }>;
-  learned?: Array<{ id: string; title: string; text: string; createdAt: string | null }>;
+  learned?: Array<{ id: string; title: string; text: string; body?: string; createdAt: string | null }>;
+  // Bahan yang hanya disimpan di dashboard. Tidak ada pada bridge lama (kelola folder belum tersedia).
+  blocks?: Array<{ id: string; title: string; meta: string; text: string }>;
 }
 
 export type CorrectionSource = "owner_wa" | "manual";
@@ -238,6 +240,8 @@ export interface InboxChat {
   preview: string;
   lastFromMe: boolean;
   lastAck: number | null;
+  /** Tiket yang menunggu jawaban pemilik di chat ini. */
+  waiting?: EscalationTicket[];
 }
 
 export interface InboxMessage {

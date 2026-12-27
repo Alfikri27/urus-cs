@@ -3,6 +3,7 @@ import { json, requireOwner } from "@/lib/server/guard";
 import { readSource, type SourceResult } from "@/lib/server/read-source";
 import { extractLinks, fallbackSummary, geminiKey, guessProduct, isMaterial, teach, type Draft, type LinkResult, type TeachInput } from "@/lib/server/teach";
 import { bridgeFetch } from "@/lib/server/bridge";
+import { parseImages, type ChatImage } from "@/lib/server/images";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -44,9 +45,10 @@ interface Request_ {
   history: TeachInput["history"];
   draft: Draft | null;
   linkLog: LinkResult[];
+  images: ChatImage[];
 }
 
-async function run({ message, history, draft, linkLog }: Request_, stage: (name: "reading" | "summarizing") => void) {
+async function run({ message, history, draft, linkLog, images }: Request_, stage: (name: "reading" | "summarizing" | "image") => void) {
   const deadline = Date.now() + 54_000;
   const links = extractLinks(message);
   if (links.length) stage("reading");
@@ -62,7 +64,7 @@ async function run({ message, history, draft, linkLog }: Request_, stage: (name:
 
   // Semua link gagal dan tidak ada teks lain: jangan minta AI "menebak" isinya.
   const ownText = links.reduce((text, link) => text.split(link).join(" "), message).trim();
-  if (links.length && !sources.length && ownText.length < 40) {
+  if (links.length && !sources.length && ownText.length < 40 && !images.length) {
     return {
       status: 200,
       data: {
@@ -74,8 +76,12 @@ async function run({ message, history, draft, linkLog }: Request_, stage: (name:
   }
 
   const list = (products || []).map(({ id, name }) => ({ id, name }));
-  if (isMaterial(ownText, sources)) stage("summarizing");
+  if (images.length) stage("image");
+  else if (isMaterial(ownText, sources)) stage("summarizing");
   const key = geminiKey();
+  if (!key && images.length) {
+    return { status: 503, data: { ok: false, error: "Gambar hanya bisa dibaca Gemini, tetapi GEMINI_API_KEY belum diisi di server web." } };
+  }
   if (!key) {
     const draftNoAi = isMaterial(ownText, sources)
       ? guessProduct(
@@ -90,7 +96,7 @@ async function run({ message, history, draft, linkLog }: Request_, stage: (name:
   }
 
   const answer = await teach(
-    { message, history, products: list, sources, draft, linkLog: [...linkLog, ...read].slice(-5) },
+    { message, history, products: list, sources, draft, linkLog: [...linkLog, ...read].slice(-5), images },
     ownText,
     key,
     fetch,
@@ -106,7 +112,9 @@ export async function POST(req: Request) {
 
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   const message = String(body?.message || "").trim();
-  if (!message) return json({ ok: false, error: "Pesan kosong." }, 400);
+  const images = parseImages(body?.images);
+  if (!images) return json({ ok: false, error: "Gambar tidak sah: maksimal 3 gambar JPG/PNG/WebP, masing-masing di bawah 1 MB." }, 400);
+  if (!message && !images.length) return json({ ok: false, error: "Pesan kosong." }, 400);
   if (message.length > 20_000) return json({ ok: false, error: "Teks terlalu panjang (maks 20.000 karakter)." }, 413);
 
   const input: Request_ = {
@@ -119,6 +127,7 @@ export async function POST(req: Request) {
       })),
     draft: cleanDraft(body?.draft),
     linkLog: cleanLog(body?.linkLog),
+    images,
   };
 
   if (body?.stream !== true) {

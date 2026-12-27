@@ -102,6 +102,14 @@ export function createUrusCsMcp(load: SnapshotLoader = loadSnapshotFile): McpSer
         handler: listTool((s) => s.products),
       },
       {
+        name: "urus_cs_materials",
+        description: "Bahan belajar per folder produk: judul, ukuran, dan apakah dipakai CS Airin, tanpa isi.",
+        inputSchema: pageArgs,
+        handler: listTool((s) =>
+          s.products && s.products.flatMap((p) => (p.materials || []).map((m) => ({ folderId: p.id, folder: p.name, ...m })))
+        ),
+      },
+      {
         name: "urus_cs_tickets",
         description: "Tiket eskalasi (pelanggan disamarkan, tanpa isi pesan) dari snapshot.",
         inputSchema: pageArgs,

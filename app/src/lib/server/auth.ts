@@ -2,7 +2,8 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
 export const SESSION_COOKIE = "urus_cs_session";
-export const SESSION_MAX_AGE_S = 7 * 24 * 60 * 60;
+// Jendela geser: sesi berakhir setelah 1 jam tidak dipakai; pemakaian memperpanjangnya (/api/auth/refresh).
+export const SESSION_MAX_AGE_S = 60 * 60;
 const MIN_SECRET = 16;
 
 type Env = Record<string, string | undefined>;
@@ -52,7 +53,8 @@ export function verifySessionToken(token: unknown, env: Env = process.env, now =
   if (!same(signature, sign(payload, c))) return false;
   try {
     const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-    return data.sub === c.email && typeof data.exp === "number" && data.exp > now;
+    // Batas atas menggugurkan token lama yang berlaku lebih panjang dari jendela sekarang.
+    return data.sub === c.email && typeof data.exp === "number" && data.exp > now && data.exp <= now + (SESSION_MAX_AGE_S + 60) * 1000;
   } catch {
     return false;
   }

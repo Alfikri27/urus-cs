@@ -24,6 +24,8 @@ export const viewport: Viewport = {
   themeColor: "#6D4C41",
   width: "device-width",
   initialScale: 1,
+  // Keyboard Android memperkecil halaman, bukan menutupinya.
+  interactiveWidget: "resizes-content",
 };
 
 export default function RootLayout({

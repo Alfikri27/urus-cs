@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { mergeFolders, type CsStats } from "./folders";
 import { splitReferences } from "./references";
 import { checkCredentials, createSessionToken, verifySessionToken } from "./server/auth";
+import { MAX_IMAGE_BYTES, parseImages } from "./server/images";
 import { requireOwner } from "./server/guard";
 import { htmlToText, readSource } from "./server/read-source";
 import { assertSafeUrl, isBlockedIp, safeFetch, type RawResponse, type Transport } from "./server/safe-fetch";
@@ -286,4 +287,81 @@ test("repo pemilik dibaca lewat bridge; gagal dibedakan; tanpa bridge jalur publ
   }
   const secret = await readSource("https://github.com/o/r/blob/main/.env", noFetch, async () => ({ ok: true, text: "X" }));
   assert.equal(secret.ok, false);
+});
+
+// ---------- sesi 1 jam, gambar, dan proxy kelola ----------
+test("sesi berlaku 1 jam, diperpanjang lewat refresh, cookie Lax", async () => {
+  const before = { ...process.env };
+  Object.assign(process.env, env);
+  try {
+    const token = createSessionToken(env, 1000);
+    assert.equal(verifySessionToken(token, env, 1000 + 3_599_000), true);
+    assert.equal(verifySessionToken(token, env, 1000 + 3_601_000), false);
+    // Token lama 7 hari tidak diterima lagi.
+    assert.equal(verifySessionToken(createSessionToken(env, 1000 + 6 * 86_400_000), env, 1000), false);
+
+    const { POST } = await import("../app/api/auth/[action]/route");
+    const refresh = (cookie: string) =>
+      POST(new Request("https://uruscs.online/api/auth/refresh", { method: "POST", headers: { cookie } }), {
+        params: Promise.resolve({ action: "refresh" }),
+      });
+    assert.equal((await refresh("")).status, 401);
+    const res = await refresh(`urus_cs_session=${createSessionToken()}`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("set-cookie") || "", /HttpOnly; SameSite=Lax; Max-Age=3600/);
+  } finally {
+    process.env = before;
+  }
+});
+
+test("gambar: hanya JPG/PNG/WebP asli, maksimal 3, ukuran dibatasi", () => {
+  const jpg = { mimeType: "image/jpeg", data: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1]).toString("base64") };
+  assert.equal(parseImages(undefined)?.length, 0);
+  assert.equal(parseImages([jpg])?.length, 1);
+  assert.equal(parseImages([jpg, jpg, jpg, jpg]), null);
+  assert.equal(parseImages([{ ...jpg, mimeType: "image/svg+xml" }]), null);
+  assert.equal(parseImages([{ ...jpg, mimeType: "image/png" }]), null);
+  assert.equal(parseImages([{ ...jpg, data: "bukan base64!" }]), null);
+  const huge = Buffer.alloc(MAX_IMAGE_BYTES + 1, 0xff);
+  huge[1] = 0xd8;
+  assert.equal(parseImages([{ mimeType: "image/jpeg", data: huge.toString("base64") }]), null);
+});
+
+test("tangkapan layar: gambar sampai ke Gemini, data pribadi disaring, folder cocok dipilih", async () => {
+  const g = gemini({
+    reply: "Ini draf dari tangkapan layar (0812-3456-7890).",
+    action: "draft",
+    title: "Urus Notaku iPhone",
+    summary: "- Pelanggan +62 812 3456 7890 (a@b.id) bertanya apakah Urus Notaku mendukung iPhone\n- Dijawab dengan link https://urus-notaku.pages.dev\n- Harga Rp139.000, wa.me/6281234567890",
+    productId: null,
+  });
+  const image = { mimeType: "image/jpeg" as const, data: "/9j/4A==" };
+  const out = await teach(
+    { message: "", history: [], products: [{ id: "n", name: "Urus Notaku" }], sources: [], draft: null, images: [image] },
+    "",
+    "k",
+    g.impl
+  );
+  assert.match(g.bodies[0], /"inlineData":\{"mimeType":"image\/jpeg"/);
+  assert.equal(out?.draft?.productId, "n");
+  assert.match(out?.draft?.summary || "", /urus-notaku\.pages\.dev/);
+  assert.match(out?.draft?.summary || "", /Rp139\.000/);
+  assert.doesNotMatch(JSON.stringify(out), /812[\s-]?3456|a@b\.id/);
+});
+
+test("tangkapan layar yang tidak terbaca tidak dikarang jadi ringkasan", async () => {
+  const input = { message: "", history: [], products: [], sources: [], draft: null, images: [{ mimeType: "image/jpeg" as const, data: "/9j/4A==" }] };
+  assert.equal(await teach(input, "", "k", gemini(null).impl), null);
+  const out = await teach(input, "", "k", gemini({ reply: "Gambarnya tidak memuat info produk.", action: "answer" }).impl);
+  assert.equal(out?.draft, null);
+});
+
+test("proxy: kelola folder dan pengaturan diteruskan, yang lain tidak", () => {
+  for (const path of ["settings", "folders", "folders/a-1/rename", "folders/a/delete", "folders/a/materials", "folders/a/materials/ref_1/edit", "folders/a/materials/blok-1/delete"]) {
+    assert.equal(isAllowedProxy("POST", path), true, path);
+  }
+  for (const path of ["settings/gemini-key", "folders/a", "folders/a/materials/1", "folders/../delete", "folders/a/rename/x"]) {
+    assert.equal(isAllowedProxy("POST", path), false, path);
+  }
+  assert.equal(isAllowedProxy("DELETE", "folders/a/delete"), false);
 });

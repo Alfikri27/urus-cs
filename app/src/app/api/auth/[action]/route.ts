@@ -1,4 +1,4 @@
-// /api/auth/login dan /api/auth/logout.
+// /api/auth/login, /api/auth/refresh, dan /api/auth/logout.
 import {
   checkCredentials,
   createSessionToken,
@@ -6,7 +6,7 @@ import {
   SESSION_COOKIE,
   SESSION_MAX_AGE_S,
 } from "@/lib/server/auth";
-import { isSameOrigin, json } from "@/lib/server/guard";
+import { isSameOrigin, json, requireOwner } from "@/lib/server/guard";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -18,7 +18,9 @@ const WINDOW_MS = 10 * 60 * 1000;
 
 function cookie(value: string, maxAge: number) {
   const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
-  return `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure}`;
+  // Lax, bukan Strict: Strict tidak mengirim cookie saat web dibuka lewat link dari WhatsApp/aplikasi lain,
+  // sehingga pemilik yang masih masuk melihat halaman login. POST lintas situs tetap ditolak.
+  return `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`;
 }
 
 export async function POST(req: Request, context: { params: Promise<{ action: string }> }) {
@@ -26,6 +28,9 @@ export async function POST(req: Request, context: { params: Promise<{ action: st
   if (!isSameOrigin(req)) return json({ ok: false, error: "Permintaan lintas situs ditolak." }, 403);
 
   if (action === "logout") return json({ ok: true }, 200, { "Set-Cookie": cookie("", 0) });
+  if (action === "refresh") {
+    return requireOwner(req) || json({ ok: true }, 200, { "Set-Cookie": cookie(createSessionToken(), SESSION_MAX_AGE_S) });
+  }
   if (action !== "login") return json({ ok: false, error: "Tidak ditemukan." }, 404);
 
   if (!isAuthConfigured()) {

@@ -3,7 +3,9 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AlertCircle, ArrowLeft, Check, CheckCheck, Clock, Search, Send, Users } from "lucide-react";
 import { api, ApiError } from "@/lib/client";
-import type { ConfirmRequest, InboxChat, InboxMessage } from "@/lib/types";
+import type { ConfirmRequest, EscalationTicket, InboxChat, InboxMessage, ProductProfile } from "@/lib/types";
+import { useViewportStyle } from "@/lib/use-viewport";
+import SimpleTickets from "./SimpleTickets";
 
 const LIST_POLL_MS = 20_000;
 const CHAT_POLL_MS = 10_000;
@@ -80,6 +82,13 @@ interface Outbox {
   sentCount: number;
   setDraft: (id: string, text: string) => void;
   send: (chat: InboxChat | { id: string; name: string; isGroup: boolean }, text: string) => void;
+  /** Jalankan aksi tiket untuk sebuah chat dengan kunci anti kirim ganda yang sama. */
+  run: (id: string, action: () => Promise<void>, clearsDraft: boolean) => Promise<void>;
+}
+
+interface TicketActions {
+  onSend: (ticket: EscalationTicket, answer: string, saveToFaq: boolean) => Promise<void>;
+  onDismiss: (ticket: EscalationTicket) => Promise<void>;
 }
 
 function useOutbox(requestConfirm: (req: ConfirmRequest) => void): Outbox {
@@ -116,7 +125,25 @@ function useOutbox(requestConfirm: (req: ConfirmRequest) => void): Outbox {
     }
   }
 
+  async function run(id: string, action: () => Promise<void>, clearsDraft: boolean) {
+    if (inFlight.current.has(id)) return;
+    inFlight.current.add(id);
+    setSending((p) => ({ ...p, [id]: true }));
+    setErrors((p) => ({ ...p, [id]: "" }));
+    try {
+      await action();
+      if (clearsDraft) setDrafts((p) => ({ ...p, [id]: "" }));
+    } catch (err) {
+      setErrors((p) => ({ ...p, [id]: errorText(err) }));
+    } finally {
+      inFlight.current.delete(id);
+      setSending((p) => ({ ...p, [id]: false }));
+      setSentCount((n) => n + 1);
+    }
+  }
+
   return {
+    run,
     drafts,
     sending,
     errors,
@@ -160,7 +187,22 @@ interface ChatData {
   hasMore: boolean;
 }
 
-function Conversation({ id, outbox, active, onBack }: { id: string; outbox: Outbox; active: boolean; onBack: () => void }) {
+function Conversation({
+  id,
+  outbox,
+  waiting,
+  requestConfirm,
+  onSend,
+  onDismiss,
+  onBack,
+}: {
+  id: string;
+  outbox: Outbox;
+  waiting: EscalationTicket[];
+  requestConfirm: (req: ConfirmRequest) => void;
+  onBack: () => void;
+} & TicketActions) {
+  const [skipFaq, setSkipFaq] = useState(false);
   const [data, setData] = useState<ChatData | null>(null);
   const [error, setError] = useState("");
   const [limit, setLimit] = useState(PAGE);
@@ -177,27 +219,40 @@ function Conversation({ id, outbox, active, onBack }: { id: string; outbox: Outb
     }
     // sentCount ikut agar riwayat segera dimuat ulang setelah mengirim.
   }, [id, limit, sentCount]); // eslint-disable-line react-hooks/exhaustive-deps
-  usePoll(load, CHAT_POLL_MS, active);
+  usePoll(load, CHAT_POLL_MS, true);
+
+  const ticket = waiting[0];
+  // Tiket yang bisa dikirim: tombol kirim menjawab tiket (dengan konfirmasi). Selain itu chat biasa.
+  const answering = ticket?.canSend === true ? ticket : null;
+  const unverified = answering?.sendState === "unverified";
+  const saveToFaq = Boolean(answering) && answering!.source !== "airin" && !skipFaq;
 
   const lastId = data?.messages.at(-1)?.id;
   // Status kirim/galat di bawah memperkecil area pesan, jadi posisi bawah disesuaikan juga.
   const footerState = `${outbox.errors[id] || ""}|${outbox.sending[id] ? 1 : 0}`;
   useLayoutEffect(() => {
     if (stick.current && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
-  }, [lastId, footerState, active]);
+  }, [lastId, footerState]);
 
   const chat = data?.chat;
   const draft = outbox.drafts[id] || "";
   const sending = Boolean(outbox.sending[id]);
   const submit = () => {
-    if (!chat || sending) return;
+    if (!chat || sending || !draft.trim()) return;
     stick.current = true;
-    outbox.send(chat, draft);
+    if (!answering) return outbox.send(chat, draft);
+    const answer = draft.trim();
+    requestConfirm({
+      title: `${unverified ? "Kirim ulang" : "Kirim"} balasan ke ${chat.name}?`,
+      message: `${unverified ? "PERHATIAN: kiriman sebelumnya mungkin sudah sampai. " : ""}Balasan AKAN dikirim ke pelanggan via WhatsApp CS Airin dan tidak bisa ditarik dari sini. Tiket ditandai terjawab bila WhatsApp mengonfirmasi.${saveToFaq ? " Juga ditambahkan ke FAQ dashboard." : ""}`,
+      confirmLabel: "Kirim",
+      onConfirm: () => outbox.run(id, () => onSend(answering, answer, saveToFaq), true),
+    });
   };
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-cream-100" data-testid="conversation">
-      <div className="flex items-center gap-2 border-b border-cream-200 bg-white px-2 py-2">
+      <div className="flex shrink-0 items-center gap-2 border-b border-cream-200 bg-white px-2 py-2">
         <button type="button" onClick={onBack} aria-label="Kembali ke daftar chat" className="rounded-xl p-2 text-cocoa-800 hover:bg-cream-100 lg:hidden">
           <ArrowLeft className="h-5 w-5" />
         </button>
@@ -241,7 +296,43 @@ function Conversation({ id, outbox, active, onBack }: { id: string; outbox: Outb
         ))}
       </div>
 
-      <div className="border-t border-cream-200 bg-white px-2 pt-2 pb-[calc(8px+env(safe-area-inset-bottom,0px))]">
+      <div className="max-h-[60%] shrink-0 overflow-y-auto border-t border-cream-200 bg-white px-2 pt-2 pb-[calc(8px+env(safe-area-inset-bottom,0px))]">
+        {ticket && (
+          <div className="mb-2 rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-950" data-testid="waiting-ticket">
+            <p className="font-bold">
+              Menunggu jawaban Anda{waiting.length > 1 ? ` (${waiting.length} pertanyaan)` : ""}
+              {ticket.createdAt ? ` · ${dayLabel(Date.parse(ticket.createdAt) / 1000, true)}` : ""}
+            </p>
+            <p className="mt-0.5 max-h-16 overflow-y-auto break-words">{ticket.customerQuestion}</p>
+            {!answering && <p className="mt-1 break-words">Tidak bisa dijawab sebagai tiket: {ticket.sendBlockedReason || "tidak bisa dikirim"}.</p>}
+            {unverified && <p className="mt-1 font-semibold text-red-700">Kiriman sebelumnya belum terkonfirmasi. Cek chat sebelum mengirim ulang.</p>}
+            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+              {answering && answering.source !== "airin" ? (
+                <label className="flex items-center gap-1.5">
+                  <input type="checkbox" checked={saveToFaq} onChange={(e) => setSkipFaq(!e.target.checked)} />
+                  Simpan ke FAQ dashboard
+                </label>
+              ) : (
+                <span>{answering ? "Tombol kirim di bawah menjawab pertanyaan ini." : ""}</span>
+              )}
+              <button
+                type="button"
+                disabled={sending}
+                onClick={() =>
+                  requestConfirm({
+                    title: "Selesaikan tanpa mengirim?",
+                    message: "Penanda menunggu dihapus dari chat ini. Tidak ada pesan yang dikirim; riwayat tiket tetap tersimpan.",
+                    confirmLabel: "Selesaikan",
+                    onConfirm: () => outbox.run(id, () => onDismiss(ticket), false),
+                  })
+                }
+                className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 font-semibold disabled:opacity-50"
+              >
+                Selesai tanpa kirim
+              </button>
+            </div>
+          </div>
+        )}
         {outbox.errors[id] && <p role="alert" data-testid="send-error" className="mb-2 rounded-lg bg-red-50 p-2 text-xs break-words text-red-800">{outbox.errors[id]}</p>}
         {sending && <p role="status" className="mb-1 animate-pulse text-xs font-semibold text-cocoa-600">Mengirim, menunggu konfirmasi WhatsApp...</p>}
         {chat && !chat.canSend ? (
@@ -276,17 +367,25 @@ function Conversation({ id, outbox, active, onBack }: { id: string; outbox: Outb
 }
 
 export default function Inbox({
-  active,
   selectedId,
   onSelect,
   requestConfirm,
+  tickets,
+  products,
+  onReply,
+  onSend,
+  onDismiss,
 }: {
-  /** false saat pemilik melihat daftar tiket: tidak perlu memuat ulang. */
-  active: boolean;
   selectedId: string | null;
   onSelect: (id: string | null) => void;
   requestConfirm: (req: ConfirmRequest) => void;
-}) {
+  tickets: EscalationTicket[];
+  products: ProductProfile[];
+  onReply: (ticket: EscalationTicket, answer: string, saveToFaq: boolean) => Promise<void>;
+} & TicketActions) {
+  const [onlyWaiting, setOnlyWaiting] = useState(false);
+  const [withoutChat, setWithoutChat] = useState<EscalationTicket[]>([]);
+  const viewport = useViewportStyle(1024, Boolean(selectedId));
   const [chats, setChats] = useState<InboxChat[] | null>(null);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
@@ -295,22 +394,29 @@ export default function Inbox({
 
   const load = useCallback(async () => {
     try {
-      setChats((await api<{ chats: InboxChat[] }>("/api/data/chats")).chats);
+      const data = await api<{ chats: InboxChat[]; ticketsWithoutChat?: EscalationTicket[] }>("/api/data/chats");
+      setChats(data.chats);
+      setWithoutChat(data.ticketsWithoutChat || []);
       setError("");
     } catch (err) {
       setError(errorText(err));
     }
   }, [sentCount]); // eslint-disable-line react-hooks/exhaustive-deps
-  usePoll(load, LIST_POLL_MS, active);
+  usePoll(load, LIST_POLL_MS, true);
 
   const q = query.trim().toLowerCase();
   const qDigits = /^[\d\s+()-]+$/.test(q) ? q.replace(/\D/g, "").replace(/^0/, "62") : "";
+  const waitingCount = (chats || []).filter((c) => c.waiting?.length).length;
   const visible = (chats || []).filter(
-    (c) => !q || c.name.toLowerCase().includes(q) || c.preview.toLowerCase().includes(q) || (qDigits && c.phone.includes(qDigits))
+    (c) =>
+      (!onlyWaiting || c.waiting?.length) &&
+      (!q || c.name.toLowerCase().includes(q) || c.preview.toLowerCase().includes(q) || (qDigits && c.phone.includes(qDigits)))
   );
+  // Bila chat WhatsApp tidak terbaca, semua tiket menunggu tetap bisa dijangkau dari sini.
+  const looseTickets = chats ? withoutChat : tickets.filter((t) => t.status === "pending");
 
   return (
-    <div className="flex h-[calc(100dvh-216px)] min-h-72 overflow-hidden rounded-2xl border border-cream-200 bg-white lg:h-[calc(100dvh-150px)]" data-testid="inbox">
+    <div className="flex h-[calc(100dvh-210px)] min-h-72 overflow-hidden rounded-2xl border border-cream-200 bg-white lg:h-[calc(100dvh-100px)]" data-testid="inbox">
       <div className="flex w-full min-w-0 flex-col lg:w-80 lg:shrink-0 lg:border-r lg:border-cream-200">
         <div className="border-b border-cream-200 p-2">
           <label className="flex items-center gap-2 rounded-xl bg-cream-100 px-3 py-2">
@@ -324,12 +430,28 @@ export default function Inbox({
               className="w-full min-w-0 bg-transparent text-base outline-none sm:text-sm"
             />
           </label>
-          {chats && <p className="mt-1 px-1 text-[11px] text-cocoa-600">{q ? `${visible.length} dari ${chats.length} chat` : `${chats.length} chat`}</p>}
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5" role="group" aria-label="Saring chat">
+            {[false, true].map((value) => (
+              <button
+                key={String(value)}
+                type="button"
+                aria-pressed={onlyWaiting === value}
+                onClick={() => setOnlyWaiting(value)}
+                className={`rounded-full border px-3 py-1 text-xs font-semibold ${onlyWaiting === value ? "border-cocoa-600 bg-cocoa-600 text-white" : "border-cream-200 bg-white text-cocoa-800"}`}
+              >
+                {value ? `Menunggu jawaban (${waitingCount})` : `Semua${chats ? ` (${chats.length})` : ""}`}
+              </button>
+            ))}
+          </div>
         </div>
         <ul className="min-h-0 flex-1 overflow-y-auto">
           {error && <li role="alert" className="m-2 rounded-xl bg-red-50 p-3 text-xs break-words text-red-800">{error}</li>}
           {!chats && !error && <li className="p-3 text-sm text-cocoa-600">Memuat chat WhatsApp...</li>}
-          {chats && visible.length === 0 && <li className="p-3 text-sm text-cocoa-600">{q ? "Tidak ada chat yang cocok." : "Belum ada chat."}</li>}
+          {chats && visible.length === 0 && (
+            <li className="p-3 text-sm text-cocoa-600">
+              {q ? "Tidak ada chat yang cocok." : onlyWaiting ? "Tidak ada chat yang menunggu jawaban Anda." : "Belum ada chat."}
+            </li>
+          )}
           {visible.map((c) => (
             <li key={c.id} className="[contain-intrinsic-size:auto_68px] [content-visibility:auto]">
               <button
@@ -356,17 +478,46 @@ export default function Inbox({
                       </span>
                     )}
                   </span>
+                  {Boolean(c.waiting?.length) && (
+                    <span data-testid="waiting-mark" className="mt-0.5 inline-block rounded-full bg-amber-200 px-2 text-[11px] leading-5 font-bold text-amber-950">
+                      Menunggu jawaban Anda
+                    </span>
+                  )}
                 </span>
               </button>
             </li>
           ))}
+          {looseTickets.length > 0 && (
+            <li className="p-2">
+              <details className="rounded-xl border border-cream-200 bg-cream-50 p-2" data-testid="loose-tickets">
+                <summary className="cursor-pointer text-xs font-semibold text-cocoa-800">
+                  {chats ? "Tiket tanpa chat" : "Tiket menunggu (chat tidak terbaca)"} ({looseTickets.length})
+                </summary>
+                <div className="mt-2">
+                  <SimpleTickets tickets={looseTickets} products={products} requestConfirm={requestConfirm} onReply={onReply} onSend={onSend} onDismiss={onDismiss} />
+                </div>
+              </details>
+            </li>
+          )}
         </ul>
       </div>
 
       {/* HP: percakapan layar penuh (menutupi menu dan tombol chat Gemini). Desktop: panel kanan. */}
-      <div className={`min-w-0 flex-1 bg-cream-100 ${selectedId ? "fixed inset-0 z-40 lg:static lg:z-auto" : "hidden lg:block"}`}>
+      <div
+        style={selectedId ? viewport : undefined}
+        className={`min-w-0 flex-1 bg-cream-100 ${selectedId ? "fixed inset-0 z-40 lg:static lg:z-auto" : "hidden lg:block"}`}
+      >
         {selectedId ? (
-          <Conversation key={selectedId} id={selectedId} outbox={outbox} active={active} onBack={() => onSelect(null)} />
+          <Conversation
+            key={selectedId}
+            id={selectedId}
+            outbox={outbox}
+            waiting={chats?.find((c) => c.id === selectedId)?.waiting || []}
+            requestConfirm={requestConfirm}
+            onSend={onSend}
+            onDismiss={onDismiss}
+            onBack={() => onSelect(null)}
+          />
         ) : (
           <p className="grid h-full place-items-center p-6 text-center text-sm text-cocoa-600">Pilih chat untuk melihat dan membalas.</p>
         )}

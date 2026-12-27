@@ -22,7 +22,7 @@ export function readCookie(req: Request, name: string): string | null {
 
 export function isSameOrigin(req: Request): boolean {
   const origin = req.headers.get("origin");
-  if (!origin) return true; // klien non-browser; cookie SameSite=Strict tetap melindungi
+  if (!origin) return true; // klien non-browser; cookie SameSite=Lax tidak ikut pada POST lintas situs
   const host = req.headers.get("x-forwarded-host") || req.headers.get("host");
   try {
     return new URL(origin).host === (host || new URL(req.url).host);

@@ -10,8 +10,8 @@ import ConfirmModal from "./ConfirmModal";
 import ChatFab from "./ChatFab";
 import FolderSection from "./FolderSection";
 import Inbox from "./Inbox";
-import SimpleSettings, { type DashboardSettings } from "./SimpleSettings";
-import SimpleTickets from "./SimpleTickets";
+import SimpleSettings, { type DashboardSettings, type SettingsForm } from "./SimpleSettings";
+import { useKeepSession } from "@/lib/use-session";
 
 type Tab = "home" | "tickets" | "settings";
 
@@ -40,7 +40,6 @@ async function loadData(): Promise<DashboardData> {
 
 export default function UrusCsApp() {
   const [tab, setTab] = useState<Tab>("home");
-  const [inboxView, setInboxView] = useState<"chat" | "tickets">("chat");
   const [chatId, setChatId] = useState<string | null>(null);
   // undefined = sedang dimuat, null = tidak terhubung. Tidak pernah diisi data contoh.
   const [data, setData] = useState<DashboardData | null | undefined>(undefined);
@@ -49,6 +48,8 @@ export default function UrusCsApp() {
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<{ text: string; ok: boolean } | null>(null);
+
+  useKeepSession();
 
   const reload = useCallback(() => {
     void loadData()
@@ -116,15 +117,16 @@ export default function UrusCsApp() {
     reload();
   }
 
-  async function openTicketChat(ticket: EscalationTicket) {
-    try {
-      const { chatId: id } = await api<{ chatId: string }>(`/api/data/tickets/${encodeURIComponent(ticket.id)}/chat`);
-      setChatId(id);
-      setInboxView("chat");
-      setTab("tickets");
-    } catch (err) {
-      setToast({ text: err instanceof Error ? err.message : "Chat tidak bisa dibuka.", ok: false });
-    }
+  async function folderAction(path: string, body: object, done: string) {
+    const result = await api<{ duplicate?: boolean }>(`/api/data/${path}`, body);
+    setToast({ text: result.duplicate ? "Bahan yang sama sudah ada, jadi tidak ditambahkan lagi." : done, ok: true });
+    reload();
+  }
+
+  async function saveSettings(form: SettingsForm) {
+    await api("/api/data/settings", form);
+    setToast({ text: "Pengaturan tersimpan.", ok: true });
+    reload();
   }
 
   async function logout() {
@@ -179,7 +181,7 @@ export default function UrusCsApp() {
           {item.id === "tickets" && pending > 0 && (
             <span
               data-testid="ticket-badge"
-              aria-label={`${pending} tiket menunggu`}
+              aria-label={`${pending} pertanyaan menunggu jawaban`}
               className="absolute -top-1.5 left-3 min-w-4 rounded-full bg-amber-200 px-1 text-center text-[10px] leading-4 font-bold text-amber-950"
             >
               {pending > 99 ? "99+" : pending}
@@ -216,7 +218,7 @@ export default function UrusCsApp() {
         </div>
       </header>
 
-      <main className={`lg:pr-20 lg:pl-56 ${tab === "tickets" ? "pb-16 lg:pb-0" : "pb-24"}`}>
+      <main className={`lg:pr-20 lg:pl-56 ${tab === "tickets" ? "pb-16 lg:pb-0" : "pb-36 lg:pb-24"}`}>
         <div className={`mx-auto max-w-5xl px-4 ${tab === "tickets" ? "space-y-2 py-2" : "space-y-4 py-4"}`}>
           {data === null && (
             <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-4">
@@ -237,7 +239,7 @@ export default function UrusCsApp() {
                   {waDetail && <p className="text-xs break-words text-cocoa-600">{waDetail}</p>}
                 </div>
               </section>
-              <FolderSection folders={folders} />
+              <FolderSection folders={folders} requestConfirm={setConfirm} onAction={folderAction} />
               {stats && (
                 <p className="text-xs text-cocoa-600">
                   Angka chat dari CS Airin, tanpa chat nomor pemilik. Balasan dihitung dari log
@@ -249,46 +251,33 @@ export default function UrusCsApp() {
           )}
 
           {tab === "tickets" && (
-            <>
-              <div className="flex gap-1.5" role="group" aria-label="Tampilan chat">
-                {(["chat", "tickets"] as const).map((view) => (
-                  <button
-                    key={view}
-                    type="button"
-                    aria-pressed={inboxView === view}
-                    onClick={() => setInboxView(view)}
-                    className={`rounded-full border px-4 py-1.5 text-sm font-semibold ${inboxView === view ? "border-cocoa-600 bg-cocoa-600 text-white" : "border-cream-200 bg-white text-cocoa-800"}`}
-                  >
-                    {view === "chat" ? "WhatsApp" : `Tiket${pending ? ` (${pending})` : ""}`}
-                  </button>
-                ))}
-              </div>
-              {/* Tetap terpasang saat melihat tiket agar draf dan pengiriman yang berjalan tidak hilang. */}
-              <div className={inboxView === "chat" ? "" : "hidden"}>
-                <Inbox active={inboxView === "chat"} selectedId={chatId} onSelect={setChatId} requestConfirm={setConfirm} />
-              </div>
-            </>
-          )}
-
-          {data && (tab === "home" || (tab === "tickets" && inboxView === "tickets")) && (
-            <SimpleTickets
-              onOpenChat={openTicketChat}
-              tickets={data.tickets}
-              products={data.products}
+            <Inbox
+              selectedId={chatId}
+              onSelect={setChatId}
               requestConfirm={setConfirm}
+              tickets={data?.tickets || []}
+              products={data?.products || []}
               onReply={replyTicket}
               onSend={sendTicket}
               onDismiss={dismissTicket}
             />
           )}
-          {data && tab === "settings" && <SimpleSettings settings={data.settings} />}
+
+          {data && tab === "settings" && (
+            <SimpleSettings
+              key={JSON.stringify({ ...data.settings.airin, listenerNeedsRestart: null })}
+              settings={data.settings}
+              requestConfirm={setConfirm}
+              onSave={saveSettings}
+            />
+          )}
         </div>
       </main>
 
       <nav
         aria-label="Menu bawah"
         data-testid="bottom-nav"
-        className="fixed inset-x-0 bottom-0 z-20 flex border-t border-cream-200 bg-white pr-16 pb-[env(safe-area-inset-bottom,0px)] lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-20 flex border-t border-cream-200 bg-white pb-[env(safe-area-inset-bottom,0px)] lg:hidden"
       >
         {NAV.map((item) => navButton(item, true))}
       </nav>
