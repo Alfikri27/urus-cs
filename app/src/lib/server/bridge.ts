@@ -1,4 +1,4 @@
-// Akses server-side ke bridge CS Airin (CPU Box, lewat tunnel). Token tidak pernah sampai ke browser.
+// Akses server-side ke bridge CS Airin (VPS atau CPU Box, lewat tunnel). Token tidak pernah sampai ke browser.
 export const DEFAULT_BRIDGE_URL = "https://wa-cs-9m4x.sabaksentral.com";
 
 export class BridgeUnavailable extends Error {}
@@ -36,7 +36,7 @@ export async function bridgeFetch(
     status = res.status;
     data = await res.json();
   } catch {
-    throw new BridgeUnavailable("Bridge CS Airin tidak terjangkau (PC atau tunnel mati).");
+    throw new BridgeUnavailable("Bridge CS Airin tidak terjangkau (server atau tunnel mati).");
   }
   if (status === 401) throw new BridgeUnavailable("Token bridge CS Airin ditolak.");
   if (status === 404 && data.error === "not found") {
@@ -49,6 +49,8 @@ export async function bridgeFetch(
 // dari sini. tickets/<id>/send dan chats/<id>/send hanya membalas tiket/chat yang ada; penerimanya ditentukan bridge.
 const ALLOWED: Array<[string, RegExp]> = [
   ["GET", /^(products|tickets|settings)$/],
+  ["GET", /^wa-connect$/],
+  ["POST", /^wa-connect\/(refresh|pair)$/],
   ["GET", /^chats(\/[a-f0-9]{24})?$/],
   ["GET", /^tickets\/[A-Za-z0-9_-]+\/chat$/],
   ["POST", /^chats\/[a-f0-9]{24}\/send$/],

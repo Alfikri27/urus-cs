@@ -9,6 +9,7 @@ import { formatShortTime } from "@/lib/cs-utils";
 import ConfirmModal from "./ConfirmModal";
 import ChatFab from "./ChatFab";
 import FolderSection from "./FolderSection";
+import WhatsAppConnectCard from "./WhatsAppConnectCard";
 import Inbox from "./Inbox";
 import SimpleSettings, { type DashboardSettings, type SettingsForm } from "./SimpleSettings";
 import { useKeepSession } from "@/lib/use-session";
@@ -233,13 +234,19 @@ export default function UrusCsApp() {
 
           {tab === "home" && (
             <>
-              <section className="flex items-center gap-2.5 rounded-xl border border-cream-200 bg-white px-3 py-2" data-testid="wa-status">
-                <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${waTone}`} />
-                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-                  <p className="text-sm font-bold text-cocoa-900">{waTitle}</p>
-                  {waDetail && <p className="text-xs break-words text-cocoa-600">{waDetail}</p>}
-                </div>
-              </section>
+              <WhatsAppConnectCard
+                onConnected={reload}
+                statsConnected={connected}
+                fallback={
+                  <section className="flex items-center gap-2.5 rounded-xl border border-cream-200 bg-white px-3 py-2" data-testid="wa-status">
+                    <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${waTone}`} />
+                    <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                      <p className="text-sm font-bold text-cocoa-900">{waTitle}</p>
+                      {waDetail && <p className="text-xs break-words text-cocoa-600">{waDetail}</p>}
+                    </div>
+                  </section>
+                }
+              />
               <FolderSection folders={folders} categories={data?.categories || []} requestConfirm={setConfirm} onAction={folderAction} />
               {stats && (
                 <p className="text-xs text-cocoa-600">

@@ -26,11 +26,13 @@ async function proxy(req: Request, context: { params: Promise<{ path: string[] }
 
   // Membaca WhatsApp juga lewat antrean yang sama, jadi bisa menunggu pengiriman yang sedang berjalan.
   const isChat = path.startsWith("chats") || path.endsWith("/chat");
+  // Bridge memberi WhatsApp Web sampai 35 detik untuk QR / kode tautan.
+  const isConnect = path.startsWith("wa-connect");
   const limit = new URL(req.url).searchParams.get("limit") || "";
   const query = req.method === "GET" && path.startsWith("chats/") && /^\d{1,3}$/.test(limit) ? `?limit=${limit}` : "";
 
   try {
-    const res = await bridgeFetch(`/api/dashboard/${path}${query}`, { method: req.method, body: body || undefined }, isSend ? 55_000 : isChat ? 45_000 : undefined);
+    const res = await bridgeFetch(`/api/dashboard/${path}${query}`, { method: req.method, body: body || undefined }, isSend ? 55_000 : isChat || isConnect ? 45_000 : undefined);
     return json(res.data, res.status);
   } catch (err) {
     if (err instanceof BridgeUnavailable) {
