@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { Archive, ArchiveRestore, ArrowLeft, Folder as FolderIcon, Pencil, Plus, Tags, Trash2, X } from "lucide-react";
-import type { Folder } from "@/lib/folders";
+import { defaultFolderCategory, folderCategoryTabs, foldersInCategory, type Folder } from "@/lib/folders";
 import { splitReferences } from "@/lib/references";
 import { formatShortTime } from "@/lib/cs-utils";
 import type { Category, ConfirmRequest, ProductProfile } from "@/lib/types";
@@ -62,6 +62,7 @@ export default function FolderSection({ folders, categories, requestConfirm, onA
   const [manageCategories, setManageCategories] = useState(false);
   const [newCategory, setNewCategory] = useState("jualan");
   const [newName, setNewName] = useState<string | null>(null);
+  const [pickedCategory, setPickedCategory] = useState<string | null>(null);
   const open = folders.find((f) => f.key === openKey) || null;
   // Kelola folder butuh bridge yang sudah memuat fitur ini.
   const canManage = folders.every((f) => !f.product || f.product.blocks !== undefined);
@@ -70,15 +71,14 @@ export default function FolderSection({ folders, categories, requestConfirm, onA
   const grouped = categories.length > 0;
   const archived = folders.filter((f) => f.product?.archived);
   const active = folders.filter((f) => !f.product?.archived);
+  const tabs = grouped ? folderCategoryTabs(categories) : [];
+  const counts = Object.fromEntries(tabs.map((tab) => [tab.id, foldersInCategory(active, tab.id, categories).length]));
+  const selectedId =
+    pickedCategory && tabs.some((tab) => tab.id === pickedCategory) ? pickedCategory : defaultFolderCategory(tabs, counts);
+  const selectedItems = grouped ? foldersInCategory(active, selectedId, categories) : active;
   const groups = showArchive
     ? [{ id: "arsip", name: "", items: archived }]
-    : grouped
-      ? [
-          ...categories.map((c) => ({ id: c.id, name: c.name, items: active.filter((f) => f.product && f.product.categoryId === c.id) })),
-          // Kelompok sistem (mis. "Produk belum diketahui"): bukan folder, jadi tidak bisa dipindah atau diarsipkan.
-          { id: "lainnya", name: "Lainnya", items: active.filter((f) => !f.product) },
-        ].filter((g) => g.items.length > 0)
-      : [{ id: "semua", name: "", items: active }].filter((g) => g.items.length > 0);
+    : [{ id: grouped ? selectedId : "semua", name: "", items: selectedItems }].filter((g) => g.items.length > 0);
 
   const row = (folder: Folder) => (
     <li key={folder.key}>
@@ -181,17 +181,43 @@ export default function FolderSection({ folders, categories, requestConfirm, onA
         </form>
       )}
       {!showArchive && manageCategories && <CategoryManager categories={categories} requestConfirm={requestConfirm} onAction={onAction} />}
+      {!showArchive && grouped && (
+        <div className="mt-2 flex max-w-full flex-wrap gap-1.5" role="tablist" aria-label="Kategori folder">
+          {tabs.map((tab) => {
+            const selected = tab.id === selectedId;
+            const count = counts[tab.id] || 0;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                aria-pressed={selected}
+                data-testid={`folder-category-${tab.id}`}
+                onClick={() => setPickedCategory(tab.id)}
+                className={`max-w-full rounded-full border px-3 py-1.5 text-left text-xs font-semibold break-words ${
+                  selected ? "border-cocoa-600 bg-cocoa-600 text-white" : "border-cream-200 bg-white text-cocoa-800"
+                }`}
+              >
+                {tab.name} ({count})
+              </button>
+            );
+          })}
+        </div>
+      )}
       {folders.length === 0 && (
         <p className="mt-3 rounded-2xl border border-cream-200 bg-white p-5 text-sm text-cocoa-600">
           Belum ada data produk yang bisa dibaca.
         </p>
       )}
       {showArchive && archived.length === 0 && <p className="mt-2 text-sm text-cocoa-600">Arsip kosong.</p>}
+      {!showArchive && grouped && folders.length > 0 && selectedItems.length === 0 && (
+        <p className="mt-2 text-sm text-cocoa-600">Tidak ada folder di kategori ini.</p>
+      )}
       {groups.map(
         (group) =>
           group.items.length > 0 && (
-            <div key={group.id} className="mt-2" data-testid="folder-group">
-              {group.name && <h3 className="mb-1 px-1 text-[11px] font-bold tracking-wide break-words text-cocoa-600 uppercase">{group.name}</h3>}
+            <div key={group.id} className="mt-2" data-testid="folder-group" role={grouped && !showArchive ? "tabpanel" : undefined}>
               <ul className="divide-y divide-cream-200 overflow-hidden rounded-2xl border border-cream-200 bg-white">{group.items.map(row)}</ul>
             </div>
           )
