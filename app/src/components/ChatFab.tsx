@@ -163,7 +163,7 @@ export default function ChatFab({
     const draft = message.draft!;
     try {
       const activate = willActivate(message);
-      const data = await api<{ duplicate?: boolean; registered?: boolean; productName: string; visibility: string; usedByAirin: boolean }>("/api/chat/save", {
+      const data = await api<{ duplicate?: boolean; registered?: boolean; active?: boolean; productName: string; visibility: string; usedByAirin: boolean }>("/api/chat/save", {
         ...draft,
         productId: draft.productId === NEW_FOLDER ? "" : draft.productId,
         newProductName: draft.productId === NEW_FOLDER ? draft.newProductName : "",
@@ -172,14 +172,18 @@ export default function ChatFab({
         activate,
       });
       patch(message.id, { status: "saved" });
+      // Hanya klaim "aktif" bila bridge sudah memastikan program penjawab membaca bahan ini.
+      const usage = data.active
+        ? "Sudah aktif: CS Airin memakai bahan ini saat menjawab."
+        : "CS Airin akan memakainya setelah sinkron; saat ini belum terkonfirmasi aktif.";
       add({
         role: "assistant",
         text: data.duplicate
           ? `Bahan yang sama sudah ada di folder "${data.productName}", jadi tidak ditambahkan lagi.`
           : data.registered
-            ? `Tersimpan. CS Airin sekarang mengenali "${data.productName}" dan memakai bahan ini saat pelanggan menanyakannya.`
+            ? `Tersimpan. "${data.productName}" didaftarkan sebagai produk CS Airin. ${usage}`
             : data.usedByAirin
-              ? `Tersimpan di folder "${data.productName}" dan sudah masuk referensi CS Airin untuk produk ini (dipakai saat AI menjawab; FAQ otomatis tetap didahulukan).`
+              ? `Tersimpan di folder "${data.productName}". ${usage}`
               : activate
                 ? `Tersimpan di folder "${data.productName}", tetapi belum diaktifkan untuk pelanggan (program di komputer CS perlu dimulai ulang). Setelah itu simpan lagi.`
                 : `Tersimpan di folder "${data.productName}". ${unusedNote(data.visibility, false)}`,
