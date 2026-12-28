@@ -95,7 +95,8 @@ Setelah deploy, pemilik membuka chat `***5691`. Badge 3 hilang, tersimpan di bri
 
 ## Commit
 
-Akan diisi setelah commit.
+- Web `Alfikri27/urus-cs`: `331872f8682d7209ece3f30089f35454a67d4c59`
+- CS Airin `Alfikri27/wa-cs-urusabsenku`: `da2c7da12f967ef577d45bffc5697d72343355fd`
 
 ## Langkah deploy (jangan dijalankan sebelum ditinjau)
 
