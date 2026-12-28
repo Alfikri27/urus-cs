@@ -1,7 +1,7 @@
 // Uji biaya Gemini sisi web dengan respons tiruan; tidak memanggil Gemini atau bridge.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { costUnknown, formatIdr, formatSince, formatUsd, type UsageSum } from "./gemini-cost";
+import { actualCostIdr, billingLabel, billingStatus, costUnknown, formatIdr, formatSince, formatUsd, type GeminiUsage, type UsageSum } from "./gemini-cost";
 import { isAllowedProxy } from "./server/bridge";
 import { sendUsage, usageRecord, type UsageRecord } from "./server/gemini-usage";
 import { askGemini } from "./server/teach";
@@ -21,9 +21,21 @@ test("angka kecil tidak dibulatkan jadi nol", () => {
   assert.equal(costUnknown({ calls: 0, unknownPriceCalls: 0 } as UsageSum), false);
 });
 
-test("browser hanya boleh membaca catatan biaya", () => {
+test("browser hanya boleh membaca catatan biaya; ubah status lewat billing", () => {
   assert.equal(isAllowedProxy("GET", "gemini-usage"), true);
   assert.equal(isAllowedProxy("POST", "gemini-usage"), false);
+  assert.equal(isAllowedProxy("POST", "gemini-billing"), true);
+  assert.equal(isAllowedProxy("GET", "gemini-billing"), false);
+});
+
+test("status gratis menampilkan biaya sebenarnya Rp0", () => {
+  assert.equal(billingLabel("free"), "API Gemini: gratis");
+  assert.equal(billingLabel("paid"), "API Gemini: berbayar");
+  assert.equal(billingLabel("unverified"), "API Gemini: belum diverifikasi");
+  const usage = { billing: { status: "free" }, costIdr: 367, tokens: { total: 10 } } as GeminiUsage;
+  assert.equal(billingStatus(usage), "free");
+  assert.equal(actualCostIdr(usage), 0);
+  assert.equal(actualCostIdr({ ...usage, billing: { status: "paid" } } as GeminiUsage), 367);
 });
 
 test("chat web mencatat setiap respons yang ditagih, termasuk yang tidak bisa dipakai", async () => {

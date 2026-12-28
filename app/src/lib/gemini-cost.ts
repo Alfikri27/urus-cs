@@ -5,6 +5,27 @@ export interface UsageSum {
   costUsd: number;
   costIdr: number;
   unknownPriceCalls: number;
+  equivalentUsd?: number;
+  equivalentIdr?: number;
+}
+
+export type GeminiBillingStatus = "free" | "paid" | "unverified";
+
+export interface GeminiPrice {
+  input: number;
+  output: number;
+  cache?: number;
+}
+
+export interface GeminiPriceChange {
+  at: string;
+  model: string;
+  oldInput: number;
+  oldOutput: number;
+  newInput: number;
+  newOutput: number;
+  oldCache?: number;
+  newCache?: number;
 }
 
 export interface GeminiUsage extends UsageSum {
@@ -12,10 +33,40 @@ export interface GeminiUsage extends UsageSum {
   startedAt: string | null;
   updatedAt: string | null;
   byKind: Array<UsageSum & { kind: "wa-reply" | "qa-script" | "web-chat" }>;
-  pricing: { usdIdr: number; checked: string };
+  byModel?: Array<UsageSum & { model: string; priceKnown: boolean }>;
+  today?: UsageSum & {
+    day: string;
+    byKind: Array<UsageSum & { kind: "wa-reply" | "qa-script" | "web-chat" }>;
+    byModel?: Array<UsageSum & { model: string; priceKnown: boolean }>;
+  };
+  billing?: {
+    status: GeminiBillingStatus;
+    label: string;
+    setByOwner: boolean;
+    updatedAt: string | null;
+    verifiedAt: string | null;
+    verificationNote: string;
+  };
+  pricing: {
+    usdIdr: number;
+    checked: string;
+    sourceUrl?: string;
+    fetchedAt?: string | null;
+    lastAttemptAt?: string | null;
+    lastError?: string | null;
+    models?: Record<string, GeminiPrice>;
+    changes?: GeminiPriceChange[];
+    missingOnPage?: string[];
+  };
 }
 
 export const KIND_LABELS = { "wa-reply": "Balasan WhatsApp", "qa-script": "Skrip Q&A", "web-chat": "Chat Gemini web" } as const;
+
+export const BILLING_CHOICES: Array<{ status: GeminiBillingStatus; label: string }> = [
+  { status: "free", label: "Gratis" },
+  { status: "paid", label: "Berbayar" },
+  { status: "unverified", label: "Belum diverifikasi" },
+];
 
 const number = (value: number, digits: number) =>
   new Intl.NumberFormat("id-ID", { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value);
@@ -48,4 +99,24 @@ export function formatSince(iso: string): string {
   }).formatToParts(new Date(iso));
   const part = (type: string) => parts.find((p) => p.type === type)?.value || "";
   return `${part("day")} ${part("month")} ${part("hour")}:${part("minute")} WIB`;
+}
+
+export function billingLabel(status: GeminiBillingStatus | undefined): string {
+  if (status === "paid") return "API Gemini: berbayar";
+  if (status === "unverified") return "API Gemini: belum diverifikasi";
+  return "API Gemini: gratis";
+}
+
+export function billingStatus(usage: GeminiUsage | null): GeminiBillingStatus {
+  const status = usage?.billing?.status;
+  if (status === "paid" || status === "unverified" || status === "free") return status;
+  return "free";
+}
+
+export function equivalentIdr(sum: UsageSum): number {
+  return typeof sum.equivalentIdr === "number" ? sum.equivalentIdr : sum.costIdr;
+}
+
+export function actualCostIdr(usage: GeminiUsage): number {
+  return billingStatus(usage) === "free" ? 0 : usage.costIdr;
 }
