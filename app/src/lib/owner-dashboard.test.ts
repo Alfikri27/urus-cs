@@ -186,6 +186,7 @@ test("proxy hanya meneruskan endpoint yang dipakai dashboard", () => {
   assert.equal(isAllowedProxy("GET", "chats"), true);
   assert.equal(isAllowedProxy("GET", `chats/${chat}`), true);
   assert.equal(isAllowedProxy("POST", `chats/${chat}/send`), true);
+  assert.equal(isAllowedProxy("POST", `chats/${chat}/read`), true);
   assert.equal(isAllowedProxy("GET", "tickets/t-1/chat"), true);
   assert.equal(isAllowedProxy("GET", "chats/628111000111@c.us"), false);
   assert.equal(isAllowedProxy("POST", "chats/628111000111/send"), false);

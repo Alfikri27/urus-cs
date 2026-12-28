@@ -139,7 +139,7 @@ export default function UrusCsApp() {
 
   const stats = cs?.available ? cs.stats : null;
   const folders = mergeFolders(data?.products ?? null, stats);
-  const pending = data?.tickets.filter((t) => t.status === "pending" && !t.customerJid?.startsWith("simulasi")).length || 0;
+  const pending = data?.tickets.filter((t) => t.status === "pending" && !t.customerJid?.startsWith("simulasi") && t.accountId !== "simulator").length || 0;
 
   const connected = stats?.whatsapp.connected;
   const waTitle =
@@ -223,7 +223,7 @@ export default function UrusCsApp() {
 
       <main className={`lg:pr-20 lg:pl-56 ${tab === "tickets" ? "pb-16 lg:pb-0" : "pb-36 lg:pb-24"}`}>
         <div className={`mx-auto max-w-5xl px-4 ${tab === "tickets" ? "space-y-2 py-2" : "space-y-4 py-4"}`}>
-          {tab === "home" && <GeminiCostCard />}
+          {(tab === "home" || tab === "tickets") && <GeminiCostCard />}
           {data === null && (
             <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-4">
               <p className="text-sm font-bold text-red-800">Data CS Airin tidak terbaca</p>

@@ -107,7 +107,9 @@ export interface EscalationTicket {
   savedToFaq: boolean;
   createdAt: string;
   answeredAt: string | null;
-  source?: "worker" | "airin";
+  source?: "worker" | "airin" | "jadwal";
+  folderId?: string;
+  folderName?: string;
   reason?: string;
   // Diisi bridge; tidak ada pada bridge lama (dianggap belum bisa mengirim).
   canSend?: boolean;
@@ -255,6 +257,8 @@ export interface InboxChat {
   dashArchived?: boolean;
   /** Tiket yang menunggu jawaban pemilik di chat ini. */
   waiting?: EscalationTicket[];
+  folderId?: string;
+  folderName?: string;
 }
 
 export interface InboxMessage {

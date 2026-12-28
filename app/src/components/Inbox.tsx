@@ -197,6 +197,7 @@ function Conversation({
   onDismiss,
   onBack,
   onArchive,
+  onRead,
 }: {
   id: string;
   outbox: Outbox;
@@ -206,6 +207,7 @@ function Conversation({
   requestConfirm: (req: ConfirmRequest) => void;
   onBack: () => void;
   onArchive: (id: string, archived: boolean) => Promise<void>;
+  onRead?: () => void;
 } & TicketActions) {
   const [skipFaq, setSkipFaq] = useState(false);
   const [data, setData] = useState<ChatData | null>(null);
@@ -225,6 +227,13 @@ function Conversation({
     // sentCount ikut agar riwayat segera dimuat ulang setelah mengirim.
   }, [id, limit, sentCount]); // eslint-disable-line react-hooks/exhaustive-deps
   usePoll(load, CHAT_POLL_MS, true);
+
+  useEffect(() => {
+    // Status baca hanya di dashboard Urus CS, tidak mengubah WhatsApp.
+    void api(`/api/data/chats/${id}/read`, {})
+      .then(() => onRead?.())
+      .catch(() => {});
+  }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const ticket = waiting[0];
   // Tiket yang bisa dikirim: tombol kirim menjawab tiket (dengan konfirmasi). Selain itu chat biasa.
@@ -329,7 +338,11 @@ function Conversation({
               Menunggu jawaban Anda{waiting.length > 1 ? ` (${waiting.length} pertanyaan)` : ""}
               {ticket.createdAt ? ` · ${dayLabel(Date.parse(ticket.createdAt) / 1000, true)}` : ""}
             </p>
-            <p className="mt-0.5 max-h-16 overflow-y-auto break-words">{ticket.customerQuestion}</p>
+            <div className="mt-0.5 max-h-28 space-y-1 overflow-y-auto">
+              {waiting.map((item) => (
+                <p key={item.id} className="break-words">{item.customerQuestion}</p>
+              ))}
+            </div>
             {!answering && <p className="mt-1 break-words">Tidak bisa dijawab sebagai tiket: {ticket.sendBlockedReason || "tidak bisa dikirim"}.</p>}
             {unverified && <p className="mt-1 font-semibold text-red-700">Kiriman sebelumnya belum terkonfirmasi. Cek chat sebelum mengirim ulang.</p>}
             <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
@@ -392,6 +405,46 @@ function Conversation({
   );
 }
 
+function ChatRow({ chat: c, selected, onSelect }: { chat: InboxChat; selected: boolean; onSelect: (id: string | null) => void }) {
+  return (
+    <li className="[contain-intrinsic-size:auto_68px] [content-visibility:auto]">
+      <button
+        type="button"
+        data-testid="chat-row"
+        onClick={() => {
+          onSelect(c.id);
+        }}
+        aria-current={selected ? "true" : undefined}
+        className={`flex w-full items-center gap-3 border-b border-cream-100 px-3 py-2.5 text-left ${selected ? "bg-cream-100" : "hover:bg-cream-50"}`}
+      >
+        <Avatar chat={c} />
+        <span className="min-w-0 flex-1">
+          <span className="flex items-baseline justify-between gap-2">
+            <span className="text-sm font-bold break-words text-cocoa-900">{c.name}</span>
+            <span className={`shrink-0 text-[11px] ${c.unread || c.markedUnread ? "font-bold text-caramel-600" : "text-cocoa-600"}`}>{dayLabel(c.ts, true)}</span>
+          </span>
+          <span className="flex items-center justify-between gap-2">
+            <span className="flex min-w-0 items-center gap-1 text-xs text-cocoa-600">
+              {c.lastFromMe && c.lastAck !== null && <Ack ack={c.lastAck} />}
+              <span className="break-words">{c.preview}</span>
+            </span>
+            {(c.unread > 0 || c.markedUnread) && (
+              <span aria-label={c.unread ? `${c.unread} belum dibaca` : "Ditandai belum dibaca"} className="min-w-5 shrink-0 rounded-full bg-caramel-600 px-1.5 text-center text-[11px] leading-5 font-bold text-white">
+                {c.unread > 99 ? "99+" : c.unread || "•"}
+              </span>
+            )}
+          </span>
+          {Boolean(c.waiting?.length) && (
+            <span data-testid="waiting-mark" className="mt-0.5 inline-block rounded-full bg-amber-200 px-2 text-[11px] leading-5 font-bold text-amber-950">
+              Menunggu jawaban Anda
+            </span>
+          )}
+        </span>
+      </button>
+    </li>
+  );
+}
+
 export default function Inbox({
   selectedId,
   onSelect,
@@ -410,9 +463,11 @@ export default function Inbox({
   onReply: (ticket: EscalationTicket, answer: string, saveToFaq: boolean) => Promise<void>;
 } & TicketActions) {
   const [view, setView] = useState<"all" | "waiting" | "archive">("all");
+  const [folderFilter, setFolderFilter] = useState("");
   const [withoutChat, setWithoutChat] = useState<EscalationTicket[]>([]);
   const viewport = useViewportStyle(1024, Boolean(selectedId));
   const [chats, setChats] = useState<InboxChat[] | null>(null);
+  const [folderCounts, setFolderCounts] = useState<Array<{ id: string; name: string; waiting: number }>>([]);
   const [archiveSaved, setArchiveSaved] = useState(0);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
@@ -421,14 +476,15 @@ export default function Inbox({
 
   const load = useCallback(async () => {
     try {
-      const data = await api<{ chats: InboxChat[]; ticketsWithoutChat?: EscalationTicket[] }>("/api/data/chats");
+      const data = await api<{ chats: InboxChat[]; ticketsWithoutChat?: EscalationTicket[]; folders?: Array<{ id: string; name: string; waiting: number }> }>("/api/data/chats");
       setChats(data.chats);
       setWithoutChat(data.ticketsWithoutChat || []);
+      setFolderCounts(data.folders || []);
       setError("");
     } catch (err) {
       setError(errorText(err));
     }
-  }, [sentCount, archiveSaved]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [sentCount, archiveSaved, selectedId]); // eslint-disable-line react-hooks/exhaustive-deps
   usePoll(load, LIST_POLL_MS, true);
 
   async function archiveChat(id: string, archived: boolean) {
@@ -453,10 +509,23 @@ export default function Inbox({
   const visible = (view === "archive" ? archivedChats : active).filter(
     (c) =>
       (view !== "waiting" || c.waiting?.length) &&
+      (view !== "waiting" || !folderFilter || (c.folderId || "lainnya") === folderFilter) &&
       (!q || c.name.toLowerCase().includes(q) || c.preview.toLowerCase().includes(q) || (qDigits && c.phone.includes(qDigits)))
   );
+  const waitingFolders = [
+    ...folderCounts.filter((f) => f.waiting > 0),
+    ...(folderCounts.some((f) => f.id === "lainnya") ? [] : [{ id: "lainnya", name: "Lainnya", waiting: active.filter((c) => c.waiting?.length && !c.folderId).length + withoutChat.filter((t) => !t.productId).length }]),
+  ].filter((f) => f.waiting > 0);
+  const groupedWaiting = waitingFolders
+    .map((folder) => ({
+      ...folder,
+      chats: visible.filter((c) => (c.folderId || "lainnya") === folder.id || (folder.id === "lainnya" && !c.folderId)),
+    }))
+    .filter((folder) => folder.chats.length > 0 || !folderFilter);
   // Bila chat WhatsApp tidak terbaca, semua tiket menunggu tetap bisa dijangkau dari sini.
-  const looseTickets = chats ? withoutChat : tickets.filter((t) => t.status === "pending");
+  const looseTickets = (chats ? withoutChat : tickets.filter((t) => t.status === "pending")).filter(
+    (t) => view !== "waiting" || !folderFilter || (t.productId || "lainnya") === folderFilter
+  );
 
   return (
     <div className="flex h-[calc(100dvh-210px)] min-h-72 overflow-hidden rounded-2xl border border-cream-200 bg-white lg:h-[calc(100dvh-100px)]" data-testid="inbox">
@@ -486,6 +555,29 @@ export default function Inbox({
               </button>
             ))}
           </div>
+          {view === "waiting" && waitingFolders.length > 0 && (
+            <div className="mt-1.5 flex flex-wrap gap-1.5" role="group" aria-label="Folder perlu jawaban">
+              <button
+                type="button"
+                aria-pressed={!folderFilter}
+                onClick={() => setFolderFilter("")}
+                className={`rounded-full border px-3 py-1 text-xs font-semibold break-words ${!folderFilter ? "border-cocoa-600 bg-cocoa-600 text-white" : "border-cream-200 bg-white text-cocoa-800"}`}
+              >
+                Semua folder ({waitingCount})
+              </button>
+              {waitingFolders.map((folder) => (
+                <button
+                  key={folder.id}
+                  type="button"
+                  aria-pressed={folderFilter === folder.id}
+                  onClick={() => setFolderFilter(folder.id)}
+                  className={`max-w-full rounded-full border px-3 py-1 text-left text-xs font-semibold break-words ${folderFilter === folder.id ? "border-cocoa-600 bg-cocoa-600 text-white" : "border-cream-200 bg-white text-cocoa-800"}`}
+                >
+                  {folder.name} ({folder.waiting})
+                </button>
+              ))}
+            </div>
+          )}
         </div>
         <ul className="min-h-0 flex-1 overflow-y-auto">
           {error && <li role="alert" className="m-2 rounded-xl bg-red-50 p-3 text-xs break-words text-red-800">{error}</li>}
@@ -495,41 +587,17 @@ export default function Inbox({
               {q ? "Tidak ada chat yang cocok." : view === "waiting" ? "Tidak ada chat yang menunggu jawaban Anda." : view === "archive" ? "Arsip kosong." : "Belum ada chat."}
             </li>
           )}
-          {visible.map((c) => (
-            <li key={c.id} className="[contain-intrinsic-size:auto_68px] [content-visibility:auto]">
-              <button
-                type="button"
-                data-testid="chat-row"
-                onClick={() => onSelect(c.id)}
-                aria-current={c.id === selectedId ? "true" : undefined}
-                className={`flex w-full items-center gap-3 border-b border-cream-100 px-3 py-2.5 text-left ${c.id === selectedId ? "bg-cream-100" : "hover:bg-cream-50"}`}
-              >
-                <Avatar chat={c} />
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-baseline justify-between gap-2">
-                    <span className="truncate text-sm font-bold text-cocoa-900">{c.name}</span>
-                    <span className={`shrink-0 text-[11px] ${c.unread || c.markedUnread ? "font-bold text-caramel-600" : "text-cocoa-600"}`}>{dayLabel(c.ts, true)}</span>
-                  </span>
-                  <span className="flex items-center justify-between gap-2">
-                    <span className="flex min-w-0 items-center gap-1 text-xs text-cocoa-600">
-                      {c.lastFromMe && c.lastAck !== null && <Ack ack={c.lastAck} />}
-                      <span className="truncate">{c.preview}</span>
-                    </span>
-                    {(c.unread > 0 || c.markedUnread) && (
-                      <span aria-label={c.unread ? `${c.unread} belum dibaca` : "Ditandai belum dibaca"} className="min-w-5 shrink-0 rounded-full bg-caramel-600 px-1.5 text-center text-[11px] leading-5 font-bold text-white">
-                        {c.unread > 99 ? "99+" : c.unread || "•"}
-                      </span>
-                    )}
-                  </span>
-                  {Boolean(c.waiting?.length) && (
-                    <span data-testid="waiting-mark" className="mt-0.5 inline-block rounded-full bg-amber-200 px-2 text-[11px] leading-5 font-bold text-amber-950">
-                      Menunggu jawaban Anda
-                    </span>
-                  )}
-                </span>
-              </button>
-            </li>
-          ))}
+          {(view === "waiting"
+            ? groupedWaiting.flatMap((folder) => [
+                <li key={`folder-${folder.id}`} className="bg-cream-50 px-3 py-1.5 text-xs font-bold break-words text-cocoa-800">
+                  {folder.name} · {folder.waiting} perlu jawaban
+                </li>,
+                ...folder.chats.map((c) => (
+                  <ChatRow key={c.id} chat={c} selected={c.id === selectedId} onSelect={onSelect} />
+                )),
+              ])
+            : visible.map((c) => <ChatRow key={c.id} chat={c} selected={c.id === selectedId} onSelect={onSelect} />)
+          )}
           {looseTickets.length > 0 && (
             <li className="p-2">
               <details className="rounded-xl border border-cream-200 bg-cream-50 p-2" data-testid="loose-tickets">
@@ -558,6 +626,7 @@ export default function Inbox({
             waiting={chats?.find((c) => c.id === selectedId)?.waiting || []}
             archived={chats?.find((c) => c.id === selectedId)?.dashArchived}
             onArchive={archiveChat}
+            onRead={() => setArchiveSaved((n) => n + 1)}
             requestConfirm={requestConfirm}
             onSend={onSend}
             onDismiss={onDismiss}
