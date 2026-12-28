@@ -1,6 +1,7 @@
 // Uji biaya Gemini sisi web dengan respons tiruan; tidak memanggil Gemini atau bridge.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { actualCostIdr, billingLabel, billingStatus, costUnknown, formatIdr, formatSince, formatUsd, type GeminiUsage, type UsageSum } from "./gemini-cost";
 import { isAllowedProxy } from "./server/bridge";
 import { sendUsage, usageRecord, type UsageRecord } from "./server/gemini-usage";
@@ -52,6 +53,18 @@ test("chat web mencatat setiap respons yang ditagih, termasuk yang tidak bisa di
   assert.equal(seen.length, 2);
   assert.deepEqual([seen[0].kind, seen[0].model, seen[0].thoughtsTokenCount, seen[0].totalTokenCount], ["web-chat", "gemini-3.5-flash", 0, 50]);
   assert.equal(usageRecord({}, "gemini-3.5-flash"), null);
+});
+
+test("panel chat Gemini menampilkan pemakaian di bagian atas tanpa tombol ubah status", () => {
+  const fab = readFileSync(new URL("../components/ChatFab.tsx", import.meta.url), "utf8");
+  const panel = readFileSync(new URL("../components/GeminiUsagePanel.tsx", import.meta.url), "utf8");
+  assert.match(fab, /GeminiUsagePanel variant="fab"/);
+  assert.match(fab, /usageRefresh/);
+  assert.match(panel, /API Gemini: /);
+  assert.match(panel, /hanya perkiraan/);
+  assert.match(panel, /Google AI Studio: Free tier akun sabaksentrals/);
+  assert.match(panel, /allowBillingChange &&/);
+  assert.doesNotMatch(fab, /gemini-billing/);
 });
 
 test("gagal mencatat tidak melempar dan memakai id yang sama saat mencoba ulang", async () => {

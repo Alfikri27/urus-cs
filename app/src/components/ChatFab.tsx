@@ -6,6 +6,7 @@ import { api, apiStream, ApiError } from "@/lib/client";
 import type { Category, ConfirmRequest } from "@/lib/types";
 import { compressImage, type PickedImage } from "@/lib/compress-image";
 import { useViewportStyle } from "@/lib/use-viewport";
+import GeminiUsagePanel from "./GeminiUsagePanel";
 
 const MAX_IMAGES = 3;
 
@@ -90,6 +91,7 @@ export default function ChatFab({
   const [images, setImages] = useState<PickedImage[]>([]);
   const [imageError, setImageError] = useState("");
   const [dragging, setDragging] = useState(false);
+  const [usageRefresh, setUsageRefresh] = useState(0);
   const viewport = useViewportStyle(640, open);
   const nextId = useRef(1);
   const endRef = useRef<HTMLDivElement>(null);
@@ -156,6 +158,9 @@ export default function ChatFab({
       setImages(attached);
     } finally {
       setSending(false);
+      // Catatan token dikirim server setelah jawaban; muat ulang segera dan sekali lagi sebentar kemudian.
+      setUsageRefresh((n) => n + 1);
+      window.setTimeout(() => setUsageRefresh((n) => n + 1), 2500);
     }
   }
 
@@ -259,6 +264,8 @@ export default function ChatFab({
           <X className="h-5 w-5" />
         </button>
       </div>
+
+      <GeminiUsagePanel variant="fab" enabled={open} refreshKey={usageRefresh} />
 
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
         {messages.map((m) => (
