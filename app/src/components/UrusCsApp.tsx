@@ -10,6 +10,7 @@ import ConfirmModal from "./ConfirmModal";
 import ChatFab from "./ChatFab";
 import FolderSection from "./FolderSection";
 import WhatsAppConnectCard from "./WhatsAppConnectCard";
+import GeminiCostCard from "./GeminiCostCard";
 import Inbox from "./Inbox";
 import SimpleSettings, { type DashboardSettings, type SettingsForm } from "./SimpleSettings";
 import { useKeepSession } from "@/lib/use-session";
@@ -222,6 +223,7 @@ export default function UrusCsApp() {
 
       <main className={`lg:pr-20 lg:pl-56 ${tab === "tickets" ? "pb-16 lg:pb-0" : "pb-36 lg:pb-24"}`}>
         <div className={`mx-auto max-w-5xl px-4 ${tab === "tickets" ? "space-y-2 py-2" : "space-y-4 py-4"}`}>
+          {tab === "home" && <GeminiCostCard />}
           {data === null && (
             <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-4">
               <p className="text-sm font-bold text-red-800">Data CS Airin tidak terbaca</p>

@@ -2,6 +2,7 @@
 import type { SourceResult } from "./read-source";
 import type { ChatImage } from "./images";
 import { scrubPersonal } from "./scrub";
+import { usageRecord, type OnUsage } from "./gemini-usage";
 
 export interface Draft {
   title: string;
@@ -84,7 +85,7 @@ export function parseTeachJson(raw: string, input: TeachInput): { reply: string;
   };
 }
 
-export async function askGemini(input: TeachInput, key: string, fetchImpl: typeof fetch = fetch, deadline = Date.now() + 40_000) {
+export async function askGemini(input: TeachInput, key: string, fetchImpl: typeof fetch = fetch, deadline = Date.now() + 40_000, onUsage?: OnUsage) {
   const blocks = input.sources.map(
     (s, i) => `--- SUMBER ${i + 1} (${s.url})${s.partial ? " [hanya sebagian terbaca]" : ""} ---\n${s.title}\n${s.text}\n--- AKHIR SUMBER ${i + 1} ---`
   );
@@ -128,6 +129,9 @@ export async function askGemini(input: TeachInput, key: string, fetchImpl: typeo
       );
       if (!res.ok) continue;
       const data = await res.json();
+      // Ditagih walau jawabannya tidak bisa dipakai, jadi dicatat sebelum diurai.
+      const usage = usageRecord(data, model);
+      if (usage) onUsage?.(usage);
       const text = data?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text || "").join("") || "";
       const parsed = parseTeachJson(text, input);
       if (parsed) return parsed;
@@ -194,16 +198,17 @@ export async function teach(
   ownText: string,
   key: string,
   fetchImpl: typeof fetch = fetch,
-  deadline = Date.now() + 45_000
+  deadline = Date.now() + 45_000,
+  onUsage?: OnUsage
 ): Promise<TeachAnswer | null> {
   const hasImages = Boolean(input.images?.length);
   const textMaterial = isMaterial(ownText, input.sources);
   const material = textMaterial || hasImages;
   const good = (a: TeachAnswer | null) => Boolean(a?.draft && a.draft.summary.length >= 60);
   // Percobaan pertama menyisakan waktu untuk satu permintaan ulang yang tegas.
-  let answer = await askGemini(input, key, fetchImpl, material ? deadline - 14_000 : deadline);
+  let answer = await askGemini(input, key, fetchImpl, material ? deadline - 14_000 : deadline, onUsage);
   if (material && !good(answer)) {
-    const retry = await askGemini({ ...input, forceDraft: true }, key, fetchImpl, deadline);
+    const retry = await askGemini({ ...input, forceDraft: true }, key, fetchImpl, deadline, onUsage);
     if (good(retry)) answer = retry;
   }
   // Isi gambar tidak bisa dipotong jadi ringkasan tanpa AI, jadi cadangan hanya untuk teks/link.

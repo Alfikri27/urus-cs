@@ -50,6 +50,7 @@ export async function bridgeFetch(
 const ALLOWED: Array<[string, RegExp]> = [
   ["GET", /^(products|tickets|settings)$/],
   ["GET", /^wa-connect$/],
+  ["GET", /^gemini-usage$/],
   ["POST", /^wa-connect\/(refresh|pair)$/],
   ["GET", /^chats(\/[a-f0-9]{24})?$/],
   ["GET", /^tickets\/[A-Za-z0-9_-]+\/chat$/],

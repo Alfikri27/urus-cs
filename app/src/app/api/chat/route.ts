@@ -1,5 +1,7 @@
 // Chat pemilik: baca link (server-side), rangkum dengan Gemini, hasilkan DRAF. Tidak menyimpan.
+import { after } from "next/server";
 import { json, requireOwner } from "@/lib/server/guard";
+import { sendUsage, type OnUsage } from "@/lib/server/gemini-usage";
 import { readSource, type SourceResult } from "@/lib/server/read-source";
 import { extractLinks, fallbackSummary, geminiKey, guessProduct, isMaterial, teach, type Draft, type LinkResult, type TeachInput } from "@/lib/server/teach";
 import { bridgeFetch } from "@/lib/server/bridge";
@@ -55,7 +57,11 @@ interface Request_ {
   images: ChatImage[];
 }
 
-async function run({ message, history, draft, linkLog, images }: Request_, stage: (name: "reading" | "summarizing" | "image") => void) {
+async function run(
+  { message, history, draft, linkLog, images }: Request_,
+  stage: (name: "reading" | "summarizing" | "image") => void,
+  onUsage: OnUsage
+) {
   const deadline = Date.now() + 54_000;
   const links = extractLinks(message);
   if (links.length) stage("reading");
@@ -108,7 +114,8 @@ async function run({ message, history, draft, linkLog, images }: Request_, stage
     ownText,
     key,
     fetch,
-    deadline
+    deadline,
+    onUsage
   );
   if (!answer) return { status: 502, data: { ok: false, error: "Gemini tidak merespons. Coba lagi sebentar.", links: read } };
   return { status: 200, data: { ...base, ...answer } };
@@ -138,8 +145,13 @@ export async function POST(req: Request) {
     images,
   };
 
+  // Catatan biaya dikirim sambil jalan; after() menahan fungsi tetap hidup sampai selesai tanpa menunda jawaban.
+  const pending: Array<Promise<void>> = [];
+  const onUsage: OnUsage = (record) => void pending.push(sendUsage(record));
+  after(async () => void (await Promise.all(pending)));
+
   if (body?.stream !== true) {
-    const out = await run(input, () => {});
+    const out = await run(input, () => {}, onUsage);
     return json(out.data, out.status);
   }
 
@@ -149,7 +161,7 @@ export async function POST(req: Request) {
     async start(controller) {
       const line = (value: unknown) => controller.enqueue(encoder.encode(`${JSON.stringify(value)}\n`));
       try {
-        line(await run(input, (stage) => line({ stage })));
+        line(await run(input, (stage) => line({ stage }), onUsage));
       } catch {
         line({ status: 500, data: { ok: false, error: "Gagal memproses. Coba lagi." } });
       }
