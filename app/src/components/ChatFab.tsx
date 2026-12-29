@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { Camera, ImagePlus, MessageCircle, Send, X } from "lucide-react";
+import { Camera, ImagePlus, Send, Sparkles, X } from "lucide-react";
 import { api, apiStream, ApiError } from "@/lib/client";
 import type { Category, ConfirmRequest } from "@/lib/types";
 import { compressImage, type PickedImage } from "@/lib/compress-image";
@@ -217,12 +217,13 @@ export default function ChatFab({
       <button
         type="button"
         data-testid="fab-chat-gemini"
-        aria-label="Chat Gemini"
+        aria-label="Tanya Gemini"
+        title="Tanya Gemini"
         onClick={() => setOpen(true)}
-        // Di HP berada di atas menu bawah (tinggi ±57px) dengan jarak 12px.
-        className="fixed right-3 bottom-[calc(69px+env(safe-area-inset-bottom,0px))] z-30 grid h-12 w-12 place-items-center rounded-full bg-[#6b4423] text-[#fffaf1] shadow-lg lg:right-6 lg:bottom-6"
+        className="fixed right-4 bottom-[calc(76px+env(safe-area-inset-bottom,0px))] z-30 inline-flex h-11 items-center gap-2 rounded-full bg-[#6B4423] py-0 pr-[18px] pl-4 text-[13px] font-medium text-white shadow-[0_4px_12px_#2417122e] lg:right-6 lg:bottom-6"
       >
-        <MessageCircle className="h-6 w-6" aria-hidden="true" />
+        <Sparkles className="h-[18px] w-[18px]" aria-hidden="true" />
+        Tanya Gemini
       </button>
     );
   }

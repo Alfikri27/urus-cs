@@ -5,6 +5,8 @@ import { LayoutDashboard, MessagesSquare, LogOut, RefreshCw, Settings } from "lu
 import type { Category, ConfirmRequest, EscalationTicket, ProductProfile } from "@/lib/types";
 import { api } from "@/lib/client";
 import { mergeFolders, type CsStats } from "@/lib/folders";
+import { waitingBadgeCount } from "@/lib/inbox-counts";
+import { useInboxData } from "@/lib/use-inbox-data";
 import { formatShortTime } from "@/lib/cs-utils";
 import ConfirmModal from "./ConfirmModal";
 import ChatFab from "./ChatFab";
@@ -51,6 +53,8 @@ export default function UrusCsApp() {
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<{ text: string; ok: boolean } | null>(null);
+  const [inboxTick, setInboxTick] = useState(0);
+  const inbox = useInboxData(tab === "tickets", inboxTick);
 
   useKeepSession();
 
@@ -67,6 +71,7 @@ export default function UrusCsApp() {
     void api<StatsState>("/api/cs-stats")
       .then(setCs)
       .catch((err: Error) => setCs({ available: false, reason: err.message }));
+    setInboxTick((n) => n + 1);
   }, []);
 
   useEffect(() => {
@@ -139,7 +144,7 @@ export default function UrusCsApp() {
 
   const stats = cs?.available ? cs.stats : null;
   const folders = mergeFolders(data?.products ?? null, stats);
-  const pending = data?.tickets.filter((t) => t.status === "pending" && !t.customerJid?.startsWith("simulasi") && t.accountId !== "simulator").length || 0;
+  const pending = waitingBadgeCount(inbox.chats);
 
   const connected = stats?.whatsapp.connected;
   const waTitle =
@@ -175,23 +180,36 @@ export default function UrusCsApp() {
         onClick={() => setTab(item.id)}
         className={
           mobile
-            ? `relative flex min-w-0 flex-1 flex-col items-center gap-1 py-2 text-[11px] font-semibold ${active ? "text-cocoa-900" : "text-cocoa-600/70"}`
+            ? `relative flex h-16 min-w-0 flex-1 flex-col items-center justify-center gap-1 text-[11px] font-semibold ${active ? "text-cocoa-900" : "text-cocoa-600/70"}`
             : `flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium ${active ? "bg-cocoa-600 text-white" : "text-cocoa-800 hover:bg-cream-100"}`
         }
       >
-        <span className="relative shrink-0">
-          <Icon className="h-5 w-5" />
-          {item.id === "tickets" && pending > 0 && (
-            <span
-              data-testid="ticket-badge"
-              aria-label={`${pending} pertanyaan menunggu jawaban`}
-              className="absolute -top-1.5 left-3 min-w-4 rounded-full bg-amber-200 px-1 text-center text-[10px] leading-4 font-bold text-amber-950"
-            >
-              {pending > 99 ? "99+" : pending}
-            </span>
-          )}
-        </span>
+        {mobile ? (
+          <span className={`relative grid h-7 w-12 place-items-center rounded-full ${active ? "bg-cream-100" : ""}`}>
+            <Icon className="h-5 w-5" aria-hidden="true" />
+            {item.id === "tickets" && pending > 0 && (
+              <span
+                data-testid="ticket-badge"
+                aria-label={`${pending} chat menunggu jawaban`}
+                className="absolute -top-0.5 -right-0.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full border-[1.5px] border-white bg-[#fde68a] px-1 text-[10px] leading-none font-bold text-[#451a03]"
+              >
+                {pending > 99 ? "99+" : pending}
+              </span>
+            )}
+          </span>
+        ) : (
+          <Icon className="h-5 w-5 shrink-0" aria-hidden="true" />
+        )}
         <span>{item.label}</span>
+        {!mobile && item.id === "tickets" && pending > 0 && (
+          <span
+            data-testid="ticket-badge"
+            aria-label={`${pending} chat menunggu jawaban`}
+            className="ml-auto flex h-[18px] min-w-[18px] items-center justify-center rounded-full border-[1.5px] border-white bg-[#fde68a] px-1 text-[10px] leading-none font-bold text-[#451a03]"
+          >
+            {pending > 99 ? "99+" : pending}
+          </span>
+        )}
       </button>
     );
   };
@@ -221,8 +239,14 @@ export default function UrusCsApp() {
         </div>
       </header>
 
-      <main className={`lg:pr-20 lg:pl-56 ${tab === "tickets" ? "pb-16 lg:pb-0" : "pb-36 lg:pb-24"}`}>
-        <div className={`mx-auto max-w-5xl px-4 ${tab === "tickets" ? "space-y-2 py-2" : "space-y-4 py-4"}`}>
+      <main
+        className={`lg:pr-20 lg:pl-56 ${
+          tab === "tickets"
+            ? "flex min-h-[calc(100dvh-57px)] flex-col pb-[calc(144px+env(safe-area-inset-bottom,0px))] lg:min-h-[calc(100dvh-61px)] lg:pb-20"
+            : "pb-36 lg:pb-24"
+        }`}
+      >
+        <div className={`mx-auto w-full max-w-5xl px-4 ${tab === "tickets" ? "flex min-h-0 flex-1 flex-col gap-2 py-2" : "space-y-4 py-4"}`}>
           {(tab === "home" || tab === "tickets") && <GeminiCostCard />}
           {data === null && (
             <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-4">
@@ -267,6 +291,12 @@ export default function UrusCsApp() {
               requestConfirm={setConfirm}
               tickets={data?.tickets || []}
               products={data?.products || []}
+              chats={inbox.chats}
+              ticketsWithoutChat={inbox.ticketsWithoutChat}
+              folders={inbox.folders}
+              loadError={inbox.error}
+              onReloadChats={inbox.reload}
+              onChatsChange={inbox.setChats}
               onReply={replyTicket}
               onSend={sendTicket}
               onDismiss={dismissTicket}
@@ -287,7 +317,7 @@ export default function UrusCsApp() {
       <nav
         aria-label="Menu bawah"
         data-testid="bottom-nav"
-        className="fixed inset-x-0 bottom-0 z-20 flex border-t border-cream-200 bg-white pb-[env(safe-area-inset-bottom,0px)] lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-20 flex h-[calc(64px+env(safe-area-inset-bottom,0px))] items-stretch border-t border-cream-200 bg-white pb-[env(safe-area-inset-bottom,0px)] lg:hidden"
       >
         {NAV.map((item) => navButton(item, true))}
       </nav>

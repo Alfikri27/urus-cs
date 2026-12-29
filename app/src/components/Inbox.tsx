@@ -1,13 +1,27 @@
 "use client";
 
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AlertCircle, Archive, ArchiveRestore, ArrowLeft, Check, CheckCheck, Clock, Search, Send, Users } from "lucide-react";
+import { AlertCircle, Archive, ArchiveRestore, ArrowLeft, Check, CheckCheck, ChevronDown, Clock, Folder, MessagesSquare, Search, Send, Ticket, Users } from "lucide-react";
 import { api, ApiError } from "@/lib/client";
+import {
+  availableFolderFilter,
+  buildFolderChips,
+  countActiveChats,
+  countArchivedChats,
+  countArchivedWaiting,
+  emptyWaitingMessage,
+  filterInboxChats,
+  filterLooseTickets,
+  groupWaitingChats,
+  knownFolderIds,
+  waitingChipCount,
+  type InboxFolderMeta,
+  type InboxView,
+} from "@/lib/inbox-counts";
 import type { ConfirmRequest, EscalationTicket, InboxChat, InboxMessage, ProductProfile } from "@/lib/types";
 import { useViewportStyle } from "@/lib/use-viewport";
 import SimpleTickets from "./SimpleTickets";
 
-const LIST_POLL_MS = 20_000;
 const CHAT_POLL_MS = 10_000;
 const PAGE = 50;
 const MAX_MESSAGES = 200;
@@ -52,7 +66,7 @@ function Avatar({ chat }: { chat: Pick<InboxChat, "name" | "avatar" | "isGroup">
   const [broken, setBroken] = useState("");
   const initials = chat.name.replace(/[^\p{L}\p{N} ]/gu, "").split(" ").filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
   return (
-    <span className="grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-full bg-cream-200 text-sm font-bold text-cocoa-800">
+    <span className="grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-full bg-cream-200 text-sm font-bold text-cocoa-800">
       {chat.avatar && broken !== chat.avatar ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img src={chat.avatar} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setBroken(chat.avatar)} className="h-full w-full object-cover" />
@@ -331,7 +345,7 @@ function Conversation({
         ))}
       </div>
 
-      <div className="max-h-[60%] shrink-0 overflow-y-auto border-t border-cream-200 bg-white px-2 pt-2 pb-[calc(8px+env(safe-area-inset-bottom,0px))]">
+      <div className="max-h-[60%] shrink-0 overflow-y-auto border-t border-cream-200 bg-white px-2 pt-2 pb-[calc(8px+env(safe-area-inset-bottom,0px))] lg:pr-40 lg:pb-4">
         {ticket && (
           <div className="mb-2 rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-950" data-testid="waiting-ticket">
             <p className="font-bold">
@@ -415,7 +429,7 @@ function ChatRow({ chat: c, selected, onSelect }: { chat: InboxChat; selected: b
           onSelect(c.id);
         }}
         aria-current={selected ? "true" : undefined}
-        className={`flex w-full items-center gap-3 border-b border-cream-100 px-3 py-2.5 text-left ${selected ? "bg-cream-100" : "hover:bg-cream-50"}`}
+        className={`flex w-full items-center gap-3 border-b border-cream-100 px-4 py-3 text-left ${selected ? "bg-cream-100" : "hover:bg-cream-50"}`}
       >
         <Avatar chat={c} />
         <span className="min-w-0 flex-1">
@@ -451,6 +465,12 @@ export default function Inbox({
   requestConfirm,
   tickets,
   products,
+  chats,
+  ticketsWithoutChat,
+  folders,
+  loadError,
+  onReloadChats,
+  onChatsChange,
   onReply,
   onSend,
   onDismiss,
@@ -460,78 +480,81 @@ export default function Inbox({
   requestConfirm: (req: ConfirmRequest) => void;
   tickets: EscalationTicket[];
   products: ProductProfile[];
+  chats: InboxChat[] | null;
+  ticketsWithoutChat: EscalationTicket[];
+  folders: InboxFolderMeta[];
+  loadError: string;
+  onReloadChats: () => Promise<void>;
+  onChatsChange: (update: InboxChat[] | null | ((all: InboxChat[] | null) => InboxChat[] | null)) => void;
   onReply: (ticket: EscalationTicket, answer: string, saveToFaq: boolean) => Promise<void>;
 } & TicketActions) {
-  const [view, setView] = useState<"all" | "waiting" | "archive">("all");
+  const [view, setView] = useState<InboxView>("all");
   const [folderFilter, setFolderFilter] = useState("");
-  const [withoutChat, setWithoutChat] = useState<EscalationTicket[]>([]);
+  const [looseOpen, setLooseOpen] = useState(false);
   const viewport = useViewportStyle(1024, Boolean(selectedId));
-  const [chats, setChats] = useState<InboxChat[] | null>(null);
-  const [folderCounts, setFolderCounts] = useState<Array<{ id: string; name: string; waiting: number }>>([]);
-  const [archiveSaved, setArchiveSaved] = useState(0);
-  const [error, setError] = useState("");
   const [query, setQuery] = useState("");
   const outbox = useOutbox(requestConfirm);
   const { sentCount } = outbox;
+  const skipFirstReload = useRef(true);
 
-  const load = useCallback(async () => {
-    try {
-      const data = await api<{ chats: InboxChat[]; ticketsWithoutChat?: EscalationTicket[]; folders?: Array<{ id: string; name: string; waiting: number }> }>("/api/data/chats");
-      setChats(data.chats);
-      setWithoutChat(data.ticketsWithoutChat || []);
-      setFolderCounts(data.folders || []);
-      setError("");
-    } catch (err) {
-      setError(errorText(err));
+  useEffect(() => {
+    if (skipFirstReload.current) {
+      skipFirstReload.current = false;
+      return;
     }
-  }, [sentCount, archiveSaved, selectedId]); // eslint-disable-line react-hooks/exhaustive-deps
-  usePoll(load, LIST_POLL_MS, true);
+    void onReloadChats();
+  }, [sentCount, selectedId, onReloadChats]);
 
   async function archiveChat(id: string, archived: boolean) {
     await api(`/api/data/chats/${id}/${archived ? "archive" : "unarchive"}`, {});
-    setChats((all) => all && all.map((c) => (c.id === id ? { ...c, dashArchived: archived } : c)));
-    setArchiveSaved((n) => n + 1);
+    onChatsChange((all) => all && all.map((c) => (c.id === id ? { ...c, dashArchived: archived } : c)));
+    void onReloadChats();
     onSelect(null);
   }
 
-  const q = query.trim().toLowerCase();
-  const qDigits = /^[\d\s+()-]+$/.test(q) ? q.replace(/\D/g, "").replace(/^0/, "62") : "";
-  const active = (chats || []).filter((c) => !c.dashArchived);
-  const archivedChats = (chats || []).filter((c) => c.dashArchived);
+  const known = knownFolderIds(folders);
   const canArchive = Boolean(chats?.some((c) => c.dashArchived !== undefined));
-  const waitingCount = active.filter((c) => c.waiting?.length).length;
-  const archivedWaiting = archivedChats.filter((c) => c.waiting?.length).length;
+  const folderChipsAll = buildFolderChips({ chats: chats || [], ticketsWithoutChat, folders });
+  const folderChips = buildFolderChips({ chats: chats || [], ticketsWithoutChat, folders, query });
+  const activeFolder = availableFolderFilter(folderFilter, folderChipsAll);
+  const waitingCount = waitingChipCount(chats || [], { folderFilter: view === "waiting" ? activeFolder : "", query, known });
+  const archivedWaiting = countArchivedWaiting(chats || [], query);
   const tabs = [
-    ["all", `Semua${chats ? ` (${active.length})` : ""}`],
+    ["all", `Semua${chats ? ` (${countActiveChats(chats, query)})` : ""}`],
     ["waiting", `Menunggu jawaban (${waitingCount})`],
-    ...(canArchive ? [["archive", `Arsip (${archivedChats.length})${archivedWaiting ? ` · ${archivedWaiting} menunggu` : ""}`]] : []),
-  ] as Array<[typeof view, string]>;
-  const visible = (view === "archive" ? archivedChats : active).filter(
-    (c) =>
-      (view !== "waiting" || c.waiting?.length) &&
-      (view !== "waiting" || !folderFilter || (c.folderId || "lainnya") === folderFilter) &&
-      (!q || c.name.toLowerCase().includes(q) || c.preview.toLowerCase().includes(q) || (qDigits && c.phone.includes(qDigits)))
-  );
-  const waitingFolders = [
-    ...folderCounts.filter((f) => f.waiting > 0),
-    ...(folderCounts.some((f) => f.id === "lainnya") ? [] : [{ id: "lainnya", name: "Lainnya", waiting: active.filter((c) => c.waiting?.length && !c.folderId).length + withoutChat.filter((t) => !t.productId).length }]),
-  ].filter((f) => f.waiting > 0);
-  const groupedWaiting = waitingFolders
-    .map((folder) => ({
-      ...folder,
-      chats: visible.filter((c) => (c.folderId || "lainnya") === folder.id || (folder.id === "lainnya" && !c.folderId)),
-    }))
-    .filter((folder) => folder.chats.length > 0 || !folderFilter);
+    ...(canArchive ? [["archive", `Arsip (${countArchivedChats(chats || [], query)})${archivedWaiting ? ` · ${archivedWaiting} menunggu` : ""}`]] : []),
+  ] as Array<[InboxView, string]>;
+  const visible = filterInboxChats(chats || [], { view, folderFilter: view === "waiting" ? activeFolder : "", query, known });
+  const groupedWaiting = groupWaitingChats(chats || [], { folders, folderFilter: activeFolder, query });
   // Bila chat WhatsApp tidak terbaca, semua tiket menunggu tetap bisa dijangkau dari sini.
-  const looseTickets = (chats ? withoutChat : tickets.filter((t) => t.status === "pending")).filter(
-    (t) => view !== "waiting" || !folderFilter || (t.productId || "lainnya") === folderFilter
-  );
+  const looseTickets = filterLooseTickets(chats ? ticketsWithoutChat : tickets.filter((t) => t.status === "pending"), {
+    view,
+    folderFilter: view === "waiting" ? activeFolder : "",
+    query,
+    known,
+  });
+  const selectedFolderName = folderChipsAll.find((chip) => chip.id === activeFolder)?.name || "folder ini";
+  const emptyWaiting = emptyWaitingMessage({
+    query,
+    folderFilter: activeFolder,
+    folderName: selectedFolderName,
+    looseTickets: looseTickets.length,
+  });
+
+  useEffect(() => {
+    if (folderFilter !== activeFolder) setFolderFilter(activeFolder);
+  }, [folderFilter, activeFolder]);
+
+  const chipClass = (active: boolean) =>
+    `inline-flex h-9 shrink-0 snap-start items-center justify-center rounded-full border px-3 text-xs font-semibold whitespace-nowrap ${
+      active ? "border-cocoa-600 bg-cocoa-600 text-white" : "border-cream-200 bg-white text-cocoa-800"
+    }`;
 
   return (
-    <div className="flex h-[calc(100dvh-210px)] min-h-72 overflow-hidden rounded-2xl border border-cream-200 bg-white lg:h-[calc(100dvh-100px)]" data-testid="inbox">
-      <div className="flex w-full min-w-0 flex-col lg:w-80 lg:shrink-0 lg:border-r lg:border-cream-200">
-        <div className="border-b border-cream-200 p-2">
-          <label className="flex items-center gap-2 rounded-xl bg-cream-100 px-3 py-2">
+    <div className="flex min-h-[18rem] flex-1 overflow-hidden rounded-2xl border border-cream-200 bg-white" data-testid="inbox">
+      <div className="flex min-h-0 w-full min-w-0 flex-col lg:w-[430px] lg:shrink-0 lg:border-r lg:border-cream-200">
+        <div className="flex flex-col gap-2.5 border-b border-cream-200 p-3">
+          <label className="flex h-[42px] items-center gap-2 rounded-xl bg-cream-100 px-3">
             <Search className="h-4 w-4 shrink-0 text-cocoa-600" aria-hidden="true" />
             <input
               type="search"
@@ -542,55 +565,66 @@ export default function Inbox({
               className="w-full min-w-0 bg-transparent text-base outline-none sm:text-sm"
             />
           </label>
-          <div className="mt-1.5 flex flex-wrap items-center gap-1.5" role="group" aria-label="Saring chat">
-            {tabs.map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={view === value}
-                onClick={() => setView(value)}
-                className={`rounded-full border px-3 py-1 text-xs font-semibold ${view === value ? "border-cocoa-600 bg-cocoa-600 text-white" : "border-cream-200 bg-white text-cocoa-800"}`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          {view === "waiting" && waitingFolders.length > 0 && (
-            <div className="mt-1.5 flex flex-wrap gap-1.5" role="group" aria-label="Folder perlu jawaban">
-              <button
-                type="button"
-                aria-pressed={!folderFilter}
-                onClick={() => setFolderFilter("")}
-                className={`rounded-full border px-3 py-1 text-xs font-semibold break-words ${!folderFilter ? "border-cocoa-600 bg-cocoa-600 text-white" : "border-cream-200 bg-white text-cocoa-800"}`}
-              >
-                Semua folder ({waitingCount})
-              </button>
-              {waitingFolders.map((folder) => (
-                <button
-                  key={folder.id}
-                  type="button"
-                  aria-pressed={folderFilter === folder.id}
-                  onClick={() => setFolderFilter(folder.id)}
-                  className={`max-w-full rounded-full border px-3 py-1 text-left text-xs font-semibold break-words ${folderFilter === folder.id ? "border-cocoa-600 bg-cocoa-600 text-white" : "border-cream-200 bg-white text-cocoa-800"}`}
-                >
-                  {folder.name} ({folder.waiting})
+          <div className="flex min-w-0 flex-col gap-1">
+            <p className="text-[11px] font-medium text-cocoa-600">Status</p>
+            <div className="chip-row" role="group" aria-label="Saring chat">
+              {tabs.map(([value, label]) => (
+                <button key={value} type="button" aria-pressed={view === value} onClick={() => setView(value)} className={chipClass(view === value)}>
+                  {label}
                 </button>
               ))}
             </div>
+          </div>
+          {view === "waiting" && folderChipsAll.length > 0 && (
+            <div className="flex min-w-0 flex-col gap-1">
+              <p className="text-[11px] font-medium text-cocoa-600">Folder</p>
+              <div className="chip-row" role="group" aria-label="Folder perlu jawaban">
+                <button type="button" aria-pressed={!activeFolder} onClick={() => setFolderFilter("")} className={chipClass(!activeFolder)}>
+                  Semua folder ({waitingChipCount(chats || [], { query, known })})
+                </button>
+                {folderChipsAll.map((folder) => {
+                  const waitingChats = folderChips.find((chip) => chip.id === folder.id)?.waitingChats ?? 0;
+                  return (
+                    <button
+                      key={folder.id}
+                      type="button"
+                      aria-pressed={activeFolder === folder.id}
+                      onClick={() => setFolderFilter(folder.id)}
+                      className={chipClass(activeFolder === folder.id)}
+                    >
+                      {folder.name} ({waitingChats})
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           )}
         </div>
-        <ul className="min-h-0 flex-1 overflow-y-auto">
-          {error && <li role="alert" className="m-2 rounded-xl bg-red-50 p-3 text-xs break-words text-red-800">{error}</li>}
-          {!chats && !error && <li className="p-3 text-sm text-cocoa-600">Memuat chat WhatsApp...</li>}
+        <ul className="min-h-0 flex-1 overflow-y-auto pb-3">
+          {loadError && <li role="alert" className="m-2 rounded-xl bg-red-50 p-3 text-xs break-words text-red-800">{loadError}</li>}
+          {!chats && !loadError && <li className="p-3 text-sm text-cocoa-600">Memuat chat WhatsApp...</li>}
           {chats && visible.length === 0 && (
-            <li className="p-3 text-sm text-cocoa-600">
-              {q ? "Tidak ada chat yang cocok." : view === "waiting" ? "Tidak ada chat yang menunggu jawaban Anda." : view === "archive" ? "Arsip kosong." : "Belum ada chat."}
+            <li className="space-y-2 p-3 text-sm text-cocoa-600">
+              {view === "waiting" ? (
+                <>
+                  <p>{emptyWaiting.title}</p>
+                  {emptyWaiting.detail && <p className="text-xs">{emptyWaiting.detail}</p>}
+                  {activeFolder && (
+                    <button type="button" onClick={() => setFolderFilter("")} className="rounded-full border border-cream-200 bg-white px-3 py-1.5 text-xs font-semibold text-cocoa-800">
+                      Lihat semua folder
+                    </button>
+                  )}
+                </>
+              ) : (
+                <p>{query.trim() ? "Tidak ada chat yang cocok." : view === "archive" ? "Arsip kosong." : "Belum ada chat."}</p>
+              )}
             </li>
           )}
           {(view === "waiting"
             ? groupedWaiting.flatMap((folder) => [
-                <li key={`folder-${folder.id}`} className="bg-cream-50 px-3 py-1.5 text-xs font-bold break-words text-cocoa-800">
-                  {folder.name} · {folder.waiting} perlu jawaban
+                <li key={`folder-${folder.id}`} className="flex items-center gap-2 bg-cream-50 px-4 py-2.5 text-xs font-medium break-words text-cocoa-800">
+                  <Folder className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  {folder.name} · {folder.waitingChats} chat perlu jawaban
                 </li>,
                 ...folder.chats.map((c) => (
                   <ChatRow key={c.id} chat={c} selected={c.id === selectedId} onSelect={onSelect} />
@@ -599,15 +633,30 @@ export default function Inbox({
             : visible.map((c) => <ChatRow key={c.id} chat={c} selected={c.id === selectedId} onSelect={onSelect} />)
           )}
           {looseTickets.length > 0 && (
-            <li className="p-2">
-              <details className="rounded-xl border border-cream-200 bg-cream-50 p-2" data-testid="loose-tickets">
-                <summary className="cursor-pointer text-xs font-semibold text-cocoa-800">
-                  {chats ? "Tiket tanpa chat" : "Tiket menunggu (chat tidak terbaca)"} ({looseTickets.length})
-                </summary>
-                <div className="mt-2">
-                  <SimpleTickets tickets={looseTickets} products={products} requestConfirm={requestConfirm} onReply={onReply} onSend={onSend} onDismiss={onDismiss} />
-                </div>
-              </details>
+            <li className="p-3">
+              <div className="rounded-xl border border-cream-200 bg-cream-50" data-testid="loose-tickets">
+                <button
+                  type="button"
+                  aria-expanded={looseOpen}
+                  onClick={() => setLooseOpen((open) => !open)}
+                  className="flex w-full items-center gap-2.5 p-3 text-left"
+                >
+                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-cream-100 text-cocoa-800">
+                    <Ticket className="h-4 w-4" aria-hidden="true" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[13px] font-medium text-cocoa-900">{chats ? "Tiket tanpa chat" : "Tiket menunggu (chat tidak terbaca)"}</span>
+                    <span className="block text-[11px] text-cocoa-600">Tiket terpisah dari daftar chat</span>
+                  </span>
+                  <span className="rounded-full bg-cream-200 px-2 py-0.5 text-[11px] font-bold text-cocoa-800">{looseTickets.length}</span>
+                  <ChevronDown className={`h-[18px] w-[18px] shrink-0 text-cocoa-800 ${looseOpen ? "rotate-180" : ""}`} aria-hidden="true" />
+                </button>
+                {looseOpen && (
+                  <div className="border-t border-cream-200 px-3 pb-3">
+                    <SimpleTickets tickets={looseTickets} products={products} requestConfirm={requestConfirm} onReply={onReply} onSend={onSend} onDismiss={onDismiss} />
+                  </div>
+                )}
+              </div>
             </li>
           )}
         </ul>
@@ -626,14 +675,19 @@ export default function Inbox({
             waiting={chats?.find((c) => c.id === selectedId)?.waiting || []}
             archived={chats?.find((c) => c.id === selectedId)?.dashArchived}
             onArchive={archiveChat}
-            onRead={() => setArchiveSaved((n) => n + 1)}
+            onRead={() => void onReloadChats()}
             requestConfirm={requestConfirm}
             onSend={onSend}
             onDismiss={onDismiss}
             onBack={() => onSelect(null)}
           />
         ) : (
-          <p className="grid h-full place-items-center p-6 text-center text-sm text-cocoa-600">Pilih chat untuk melihat dan membalas.</p>
+          <div className="grid h-full place-items-center p-6 text-center text-sm text-cocoa-600">
+            <div className="flex flex-col items-center gap-2">
+              <MessagesSquare className="h-8 w-8 text-cocoa-600" aria-hidden="true" />
+              <p>Pilih chat untuk melihat dan membalas.</p>
+            </div>
+          </div>
         )}
       </div>
     </div>
