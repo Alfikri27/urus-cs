@@ -19,7 +19,7 @@ import {
   type InboxView,
 } from "@/lib/inbox-counts";
 import type { ConfirmRequest, EscalationTicket, InboxChat, InboxMessage, ProductProfile } from "@/lib/types";
-import { useViewportStyle } from "@/lib/use-viewport";
+import { useMobileInboxHeight, useViewportStyle } from "@/lib/use-viewport";
 import SimpleTickets from "./SimpleTickets";
 
 const CHAT_POLL_MS = 10_000;
@@ -492,6 +492,8 @@ export default function Inbox({
   const [folderFilter, setFolderFilter] = useState("");
   const [looseOpen, setLooseOpen] = useState(false);
   const viewport = useViewportStyle(1024, Boolean(selectedId));
+  const inboxRef = useRef<HTMLDivElement>(null);
+  const mobileInboxHeight = useMobileInboxHeight(inboxRef, true);
   const [query, setQuery] = useState("");
   const outbox = useOutbox(requestConfirm);
   const { sentCount } = outbox;
@@ -546,14 +548,19 @@ export default function Inbox({
   }, [folderFilter, activeFolder]);
 
   const chipClass = (active: boolean) =>
-    `inline-flex h-9 shrink-0 snap-start items-center justify-center rounded-full border px-3 text-xs font-semibold whitespace-nowrap ${
+    `inline-flex h-9 shrink-0 snap-start items-center justify-center rounded-full border px-3 text-xs font-semibold whitespace-nowrap max-[379px]:px-2 ${
       active ? "border-cocoa-600 bg-cocoa-600 text-white" : "border-cream-200 bg-white text-cocoa-800"
     }`;
 
   return (
-    <div className="flex min-h-[18rem] flex-1 overflow-hidden rounded-2xl border border-cream-200 bg-white" data-testid="inbox">
+    <div
+      ref={inboxRef}
+      className="flex min-h-[18rem] flex-1 overflow-hidden rounded-2xl border border-cream-200 bg-white"
+      data-testid="inbox"
+      style={mobileInboxHeight ? { height: mobileInboxHeight, maxHeight: mobileInboxHeight, flex: "none" } : undefined}
+    >
       <div className="flex min-h-0 w-full min-w-0 flex-col lg:w-[430px] lg:shrink-0 lg:border-r lg:border-cream-200">
-        <div className="flex flex-col gap-2.5 border-b border-cream-200 p-3">
+        <div className="flex flex-col gap-2.5 border-b border-cream-200 p-3 max-[379px]:px-2.5">
           <label className="flex h-[42px] items-center gap-2 rounded-xl bg-cream-100 px-3">
             <Search className="h-4 w-4 shrink-0 text-cocoa-600" aria-hidden="true" />
             <input

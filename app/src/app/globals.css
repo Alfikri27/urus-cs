@@ -15,6 +15,7 @@
 
 :root {
   color-scheme: light;
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 html,
@@ -62,6 +63,18 @@ body {
   scroll-snap-type: x proximity;
   scrollbar-width: none;
   -ms-overflow-style: none;
+}
+
+@media (max-width: 399px) {
+  .chip-row {
+    gap: 6px;
+  }
+}
+
+@media (max-width: 379px) {
+  .chip-row {
+    gap: 4px;
+  }
 }
 
 .chip-row::-webkit-scrollbar {

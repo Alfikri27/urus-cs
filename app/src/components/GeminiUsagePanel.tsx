@@ -127,8 +127,11 @@ export default function GeminiUsagePanel({
 
           {status === "free" && !costUnknown(usage) && (
             <p className={`${fab ? "mt-1 text-xs text-cocoa-600" : "text-xs text-cocoa-800"} break-words`} data-testid={`${id}-estimate`}>
-              Setara tarif berbayar (hanya perkiraan): {formatIdr(estimate)}
-              {estimate > 0 ? ` · ${formatUsd(usage.equivalentUsd ?? usage.costUsd)}` : ""}
+              Setara tarif berbayar (hanya perkiraan):{" "}
+              <span className="whitespace-nowrap">
+                {formatIdr(estimate)}
+                {estimate > 0 ? ` · ${formatUsd(usage.equivalentUsd ?? usage.costUsd)}` : ""}
+              </span>
             </p>
           )}
           {status === "unverified" && !costUnknown(usage) && (
