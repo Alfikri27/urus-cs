@@ -6,8 +6,8 @@ export const dynamic = "force-dynamic";
 
 const server = createUrusCsMcp();
 
-export function GET() {
-  return handleMcpGet(server);
+export function GET(req: Request) {
+  return handleMcpGet(server, req);
 }
 
 export function POST(req: Request) {

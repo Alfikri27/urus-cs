@@ -1,4 +1,4 @@
-// Server MCP generik (JSON-RPC 2.0 lewat HTTP): discovery GET dan POST ber-Bearer.
+// Server MCP generik (JSON-RPC 2.0 lewat HTTP): discovery GET dan POST, keduanya ber-Bearer.
 import { createHash, timingSafeEqual } from "node:crypto";
 
 export interface McpTool {
@@ -36,13 +36,18 @@ function rpcError(id: RpcId, code: number, message: string) {
   return { jsonrpc: "2.0", id, error: { code, message } };
 }
 
-export function handleMcpGet(def: McpServerDef): Response {
+export function handleMcpGet(def: McpServerDef, req: Request): Response {
+  if (!isAuthorized(req, process.env[def.tokenEnv])) return unauthorized();
   return reply({
     name: def.name,
     version: def.version,
     transport: "http",
     tools: def.tools.map((tool) => tool.name),
   });
+}
+
+function unauthorized(): Response {
+  return reply(rpcError(null, -32001, "Unauthorized"), 401);
 }
 
 function isAuthorized(req: Request, expected: string | undefined): boolean {
@@ -108,9 +113,7 @@ async function handleMessage(def: McpServerDef, message: unknown) {
 }
 
 export async function handleMcpPost(def: McpServerDef, req: Request): Promise<Response> {
-  if (!isAuthorized(req, process.env[def.tokenEnv])) {
-    return reply(rpcError(null, -32001, "Unauthorized"), 401);
-  }
+  if (!isAuthorized(req, process.env[def.tokenEnv])) return unauthorized();
 
   let body: unknown;
   try {

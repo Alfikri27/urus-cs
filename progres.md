@@ -1,4 +1,34 @@
-﻿## [30 Des 2026 09:35 WIB] Urus CS: pindah web dari Vercel ke Cloudflare Workers (fikstore3) — LIVE
+﻿## [30 Des 2026 09:50 WIB] Urus CS: verifikasi akhir migrasi Cloudflare dan langkah rollback — LIVE
+
+### Status
+- LIVE di https://uruscs.online dan https://www.uruscs.online. Kedua custom domain aktif pada Worker urus-cs-web, Cloudflare fikstore3. Versi Worker aktif: 9468462f-a230-4e93-9fcd-33f9ab8fb9cb.
+- Verifikasi ulang selesai; tidak ada sisa pekerjaan migrasi. Berikutnya: pantau penggunaan normal.
+- Alamat alternatif workers.dev yang sebelumnya tersedia sekarang nonaktif (404) secara default setelah deploy ulang; kedua domain utama tetap normal.
+
+### Log perubahan
+- Migrasi utama sudah di-commit dan di-push sebagai d569dac pada origin/main.
+- DNS Cloudflare dan resolusi publik cocok dengan backup Hostinger: api A 103.103.20.184 (DNS only), MX 0 ., SPF v=spf1 -all, DMARC v=DMARC1; p=reject.
+- Hardening via Claude Code CLI Sonnet: GET /api/mcp sekarang mewajibkan Bearer (sebelumnya menampilkan nama tool tanpa token); CSP ditambahkan; header keamanan juga diterapkan ke aset statis. GET dan POST MCP: tanpa token 401, token salah 401, token benar 200.
+- npm test 59/59 lulus, typecheck dan build vinext lulus. Playwright 390px dan 1280px lulus: login pemilik, Beranda, 13 chat dari bridge, Gemini menjawab dengan strip token/biaya/gratis yang diperbarui, tanpa overflow horizontal dan tanpa error halaman.
+- Tidak ditemukan secret pada client bundle, konfigurasi Wrangler, file git, atau riwayat git. API tanpa login 401; cookie sesi HttpOnly, Secure, SameSite=Lax; tidak ada dist/server/.dev.vars tersisa.
+- MCP di Dashboard Urus tetap https://uruscs.online/api/mcp. Layanan WhatsApp urus-cs-listener, bridge, chrome, dan tunnel di VPS online dan tidak diubah. Disk VPS sekarang 16 GB dari 58 GB (28%).
+- Deploy berikutnya dari C:\kerja\urus-cs\app: npm run build:vinext, hapus app/dist/server/.dev.vars jika muncul, lalu npx wrangler deploy --config dist/server/wrangler.json --keep-vars. Gunakan login Wrangler fikstore3 melalui USERPROFILE sementara khusus proses seperti tercatat sebelumnya.
+
+### Rollback Urus CS
+1. Setelah tagihan Vercel $20 dilunasi, buka Vercel tim sidiq-grup, proyek urus-cs. Pastikan deployment Production aktif (deploy ulang dari app/ bila perlu), env produksi tersimpan sebagai sensitive, dan tambahkan kembali domain uruscs.online serta www.uruscs.online di Settings > Domains. Tunggu hingga deployment siap sebelum mengubah DNS.
+2. Di Hostinger, periksa zona DNS uruscs.online dan pulihkan record yang hilang sesuai backup C:\kerja\urus-cs\backup-dns-uruscs-20261230.json:
+   - @ A: 216.198.79.1 dan 64.29.17.1 (TTL 14400)
+   - www CNAME: 9f27a459632e9209.vercel-dns-017.com. (TTL 300)
+   - api A: 103.103.20.184 (TTL 14400)
+   - @ MX: 0 . (TTL 3600)
+   - @ TXT: "v=spf1 -all" (TTL 3600)
+   - _dmarc TXT: "v=DMARC1; p=reject" (TTL 3600)
+   Jika Vercel memberikan nilai domain yang berbeda saat domain ditambahkan ulang, gunakan nilai baru dari Vercel untuk @ dan www.
+3. Di Hostinger, ubah nameserver uruscs.online dari candy.ns.cloudflare.com / javier.ns.cloudflare.com kembali ke nameserver Hostinger sebelumnya: nova.dns-parking.com / cosmos.dns-parking.com. Nama NS lama tercatat pada original_name_servers zona Cloudflare; file backup hanya menyimpan daftar record.
+4. Tunggu propagasi DNS, lalu cek login, Chat, MCP, api.uruscs.online dan record email. Domain tetap sama sehingga URL MCP di Dashboard Urus tidak perlu diubah. Jangan hapus zona atau Worker Cloudflare sebelum Vercel terbukti berjalan. Jangan ubah layanan WhatsApp di VPS.
+5. Jika hanya perubahan keamanan terakhir di Cloudflare yang bermasalah, cukup rollback Worker urus-cs-web ke versi sebelumnya dengan npx wrangler rollback di C:\kerja\urus-cs\app, atau git revert commit keamanan tersebut.
+
+## [30 Des 2026 09:35 WIB] Urus CS: pindah web dari Vercel ke Cloudflare Workers (fikstore3) — LIVE
 
 ### Status
 - LIVE di `https://uruscs.online` dan `https://www.uruscs.online` (Worker `urus-cs-web` di akun Cloudflare `fikstore3@gmail.com`, Workers Paid — tanpa biaya tambahan). Fallback URL: `https://urus-cs-web.urus-streaming-cf.workers.dev`.

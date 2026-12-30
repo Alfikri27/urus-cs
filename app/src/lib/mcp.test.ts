@@ -90,12 +90,31 @@ async function call(name: string, load: SnapshotLoader = loader, args = {}) {
   return JSON.parse(result.content[0].text);
 }
 
-test("GET discovery 200 JSON", async () => {
-  const res = handleMcpGet(createUrusCsMcp(loader));
+function get(token: string | null = TOKEN) {
+  const headers: Record<string, string> = {};
+  if (token !== null) headers.Authorization = `Bearer ${token}`;
+  return handleMcpGet(createUrusCsMcp(loader), new Request("http://localhost/api/mcp", { headers }));
+}
+
+test("GET discovery dengan token valid 200 JSON", async () => {
+  const res = get();
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.equal(body.name, "urus-cs");
   assert.ok(body.tools.includes("urus_cs_summary"));
+});
+
+test("GET tanpa token, token salah, atau env kosong ditolak 401 tanpa daftar tool", async () => {
+  const rejected = async (res: Response) => {
+    assert.equal(res.status, 401);
+    const body = await res.json();
+    assert.equal(body.error.code, -32001);
+    assert.equal(body.tools, undefined);
+  };
+  await rejected(get(null));
+  await rejected(get("salah"));
+  delete process.env.URUS_CS_MCP_TOKEN;
+  await rejected(get());
 });
 
 test("POST tanpa token, token salah, atau env kosong ditolak 401", async () => {
