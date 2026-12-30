@@ -1,3 +1,6 @@
 .vercel
 .env*
 src/lib/mcp-snapshot.json
+/dist/
+.vinext/
+.wrangler/

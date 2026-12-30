@@ -152,6 +152,37 @@ const realTransport: Transport = (url, pinned, accept, signal) =>
     req.end();
   });
 
+// Cloudflare Workers belum mendukung opsi `lookup`, jadi IP tidak bisa dipaku. IP tetap diperiksa
+// sebelumnya, redirect diperiksa per hop, dan fetch dari edge tidak menjangkau jaringan privat.
+export const workerTransport: Transport = async (url, _pinned, accept, signal) => {
+  const res = await fetch(url, {
+    redirect: "manual",
+    signal,
+    headers: { "User-Agent": USER_AGENT, Accept: accept, "Accept-Encoding": "identity" },
+  });
+  const headers: Record<string, string | undefined> = Object.fromEntries(res.headers);
+  delete headers["content-encoding"]; // isi sudah diurai otomatis oleh fetch
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  let truncated = false;
+  const reader = res.body?.getReader();
+  while (reader) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const room = MAX_BYTES - size;
+    chunks.push(value.length > room ? value.subarray(0, room) : value);
+    size += Math.min(value.length, room);
+    if (value.length >= room) {
+      truncated = true;
+      await reader.cancel();
+      break;
+    }
+  }
+  return { status: res.status, headers, body: Buffer.concat(chunks), truncated };
+};
+
+const isWorkers = globalThis.navigator?.userAgent === "Cloudflare-Workers";
+
 function decode(res: RawResponse): Buffer {
   const encoding = (res.headers["content-encoding"] || "identity").toLowerCase();
   const limit = { maxOutputLength: MAX_BYTES * 2 };
@@ -181,7 +212,7 @@ export async function safeFetch(
   } = {}
 ): Promise<SafeFetchResult> {
   const lookup = options.lookup || realLookup;
-  const transport = options.transport || realTransport;
+  const transport = options.transport || (isWorkers ? workerTransport : realTransport);
   const accept = options.accept || "text/html,application/xhtml+xml,text/plain,text/markdown,application/json";
   const signal = AbortSignal.timeout(options.timeoutMs || TIMEOUT_MS);
   const aborted = new Promise<never>((_, reject) => {

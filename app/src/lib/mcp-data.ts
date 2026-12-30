@@ -1,16 +1,13 @@
 // Definisi tool MCP Urus CS. Sumber data: snapshot tersamar data dashboard (CS Airin di CPU Box).
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import mcpSnapshot from "./mcp-snapshot.json";
 import type { McpServerDef } from "./mcp-server";
 import type { buildSnapshot } from "../../scripts/mcp-snapshot.mjs";
 
 export type Snapshot = Awaited<ReturnType<typeof buildSnapshot>>;
 export type SnapshotLoader = () => Promise<Snapshot | null>;
 
-const loadSnapshotFile: SnapshotLoader = async () => {
-  const path = join(process.cwd(), "src", "lib", "mcp-snapshot.json");
-  return JSON.parse(await readFile(path, "utf8")) as Snapshot;
-};
+// Diimpor statis: Cloudflare Workers tidak punya filesystem saat runtime.
+const loadSnapshotFile: SnapshotLoader = async () => mcpSnapshot as unknown as Snapshot;
 
 const NO_SNAPSHOT = "Snapshot data Urus CS belum tersedia di deployment ini.";
 const NO_SECTION = "Bagian data ini tidak terbaca saat snapshot dibuat.";

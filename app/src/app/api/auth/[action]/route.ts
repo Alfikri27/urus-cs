@@ -37,7 +37,9 @@ export async function POST(req: Request, context: { params: Promise<{ action: st
     return json({ ok: false, error: "Login pemilik belum dikonfigurasi di server." }, 503);
   }
 
-  const ip = (req.headers.get("x-forwarded-for") || "lokal").split(",")[0].trim();
+  // Di Workers, awal x-forwarded-for bisa dipalsukan klien; cf-connecting-ip diisi Cloudflare.
+  const edgeIp = globalThis.navigator?.userAgent === "Cloudflare-Workers" ? req.headers.get("cf-connecting-ip") : null;
+  const ip = (edgeIp || req.headers.get("x-forwarded-for") || "lokal").split(",")[0].trim();
   const now = Date.now();
   const entry = attempts.get(ip);
   const current = entry && entry.resetAt > now ? entry : { count: 0, resetAt: now + WINDOW_MS };

@@ -30,9 +30,11 @@ export async function bridgeFetch(
         ...(init.body ? { "Content-Type": "application/json" } : {}),
       },
       cache: "no-store",
-      redirect: "error",
+      // workerd tidak mendukung redirect "error"; pengalihan ditolak di bawah.
+      redirect: "manual",
       signal: AbortSignal.timeout(timeoutMs),
     });
+    if (res.status >= 300 && res.status < 400) throw new Error("redirect ditolak");
     status = res.status;
     data = await res.json();
   } catch {
