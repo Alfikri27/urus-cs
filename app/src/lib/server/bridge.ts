@@ -1,4 +1,6 @@
 // Akses server-side ke bridge CS Airin (VPS atau CPU Box, lewat tunnel). Token tidak pernah sampai ke browser.
+import { MEDIA_ROUTE } from "../chat-media";
+
 export const DEFAULT_BRIDGE_URL = "https://wa-cs-9m4x.sabaksentral.com";
 
 export class BridgeUnavailable extends Error {}
@@ -57,6 +59,7 @@ const ALLOWED: Array<[string, RegExp]> = [
   ["POST", /^wa-connect\/(refresh|pair)$/],
   ["GET", /^chats(\/[a-f0-9]{24})?$/],
   ["GET", /^tickets\/[A-Za-z0-9_-]+\/chat$/],
+  ["GET", MEDIA_ROUTE],
   ["POST", /^chats\/[a-f0-9]{24}\/send$/],
   ["POST", /^tickets\/[A-Za-z0-9_-]+\/(reply|dismiss|send)$/],
   ["POST", /^settings$/],

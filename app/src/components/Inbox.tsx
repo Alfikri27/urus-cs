@@ -18,9 +18,11 @@ import {
   type InboxFolderMeta,
   type InboxView,
 } from "@/lib/inbox-counts";
+import { isImageMessage } from "@/lib/chat-media";
 import type { ConfirmRequest, EscalationTicket, InboxChat, InboxMessage, ProductProfile } from "@/lib/types";
 import { useMobileInboxHeight, useViewportStyle } from "@/lib/use-viewport";
 import SimpleTickets from "./SimpleTickets";
+import ImageViewer from "./ImageViewer";
 
 const CHAT_POLL_MS = 10_000;
 const PAGE = 50;
@@ -169,16 +171,26 @@ function useOutbox(requestConfirm: (req: ConfirmRequest) => void): Outbox {
   };
 }
 
-function Bubble({ message, showSender }: { message: InboxMessage; showSender: boolean }) {
+function Bubble({ chatId, message, showSender }: { chatId: string; message: InboxMessage; showSender: boolean }) {
   const out = message.dir === "out";
+  const [viewing, setViewing] = useState(false);
+  const isImage = isImageMessage(message);
+  const preview = message.thumb ? (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img src={`data:image/jpeg;base64,${message.thumb}`} alt="" className="my-1 w-40 max-w-full rounded-lg" />
+  ) : null;
   return (
     <div className={`flex ${out ? "justify-end" : "justify-start"}`} data-testid="bubble">
       <div className={`max-w-[85%] min-w-0 rounded-2xl px-3 py-1.5 text-sm text-cocoa-900 shadow-xs ${out ? "rounded-br-sm bg-cream-200" : "rounded-bl-sm bg-white"}`}>
         {showSender && message.from && <p className="text-xs font-bold break-words text-caramel-600">{message.from}</p>}
-        {message.thumb && (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={`data:image/jpeg;base64,${message.thumb}`} alt="" className="my-1 w-40 max-w-full rounded-lg" />
+        {isImage ? (
+          <button type="button" onClick={() => setViewing(true)} aria-label="Buka gambar" className="block max-w-full cursor-zoom-in">
+            {preview || <span className="my-1 grid h-28 w-40 max-w-full place-items-center rounded-lg bg-cream-100 text-xs font-semibold text-cocoa-600">Buka gambar</span>}
+          </button>
+        ) : (
+          preview
         )}
+        {viewing && <ImageViewer chatId={chatId} messageId={message.id} thumb={message.thumb} onClose={() => setViewing(false)} />}
         {message.label && (
           <p className="text-xs font-semibold break-words text-cocoa-600">
             {message.label}
@@ -340,7 +352,7 @@ function Conversation({
             {(i === 0 || dayKey(data.messages[i - 1].ts) !== dayKey(m.ts)) && (
               <p className="mx-auto w-fit rounded-full bg-white px-3 py-1 text-[11px] font-medium text-cocoa-600">{dayLabel(m.ts)}</p>
             )}
-            <Bubble message={m} showSender={Boolean(chat?.isGroup)} />
+            <Bubble chatId={id} message={m} showSender={Boolean(chat?.isGroup)} />
           </React.Fragment>
         ))}
       </div>
