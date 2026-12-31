@@ -113,6 +113,15 @@ export function billingStatus(usage: GeminiUsage | null): GeminiBillingStatus {
   return "free";
 }
 
+/** Label ringkas untuk header HP. Sebelum data diterima, jangan menebak gratis. */
+export function billingChipLabel(usage: GeminiUsage | null, failed = false): string {
+  if (!usage) return failed ? "Gemini: gangguan" : "Gemini: memuat";
+  const status = billingStatus(usage);
+  if (status === "paid") return "Gemini: berbayar";
+  if (status === "unverified") return "Gemini: belum cek";
+  return "Gemini: gratis";
+}
+
 export function equivalentIdr(sum: UsageSum): number {
   return typeof sum.equivalentIdr === "number" ? sum.equivalentIdr : sum.costIdr;
 }

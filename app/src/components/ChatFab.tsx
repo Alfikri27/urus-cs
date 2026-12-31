@@ -217,13 +217,13 @@ export default function ChatFab({
       <button
         type="button"
         data-testid="fab-chat-gemini"
-        aria-label="Tanya Gemini"
-        title="Tanya Gemini"
+        aria-label="Tanya Asisten"
+        title="Tanya Asisten"
         onClick={() => setOpen(true)}
         className="fixed right-4 bottom-[calc(76px+env(safe-area-inset-bottom,0px))] z-30 inline-flex h-11 items-center gap-2 rounded-full bg-[#6B4423] py-0 pr-[18px] pl-4 text-[13px] font-medium text-white shadow-[0_4px_12px_#2417122e] lg:right-6 lg:bottom-6"
       >
         <Sparkles className="h-[18px] w-[18px]" aria-hidden="true" />
-        Tanya Gemini
+        Tanya Asisten
       </button>
     );
   }
@@ -231,7 +231,7 @@ export default function ChatFab({
   return (
     <div
       role="dialog"
-      aria-label="Chat Gemini"
+      aria-label="Chat Asisten"
       data-testid="chat-panel"
       style={viewport}
       onPaste={(e) => {
@@ -258,7 +258,7 @@ export default function ChatFab({
     >
       <div className="flex shrink-0 items-center justify-between gap-2 rounded-t-none bg-[#6b4423] px-4 py-3 text-[#fffaf1] sm:rounded-t-2xl">
         <div>
-          <h2 className="text-sm font-bold">Ajari CS dengan Gemini</h2>
+          <h2 className="text-sm font-bold">Ajari CS dengan Asisten</h2>
           <p className="text-xs opacity-80">Hanya pemilik yang bisa memakai</p>
         </div>
         <button type="button" onClick={() => setOpen(false)} aria-label="Tutup chat" className="rounded-lg p-2 hover:bg-white/10">
@@ -446,7 +446,7 @@ export default function ChatFab({
             }
           }}
           placeholder="Info, link, gambar..."
-          aria-label="Pesan untuk Gemini"
+          aria-label="Pesan untuk Asisten"
           className="min-w-0 flex-1 resize-none rounded-xl border border-cream-200 bg-cream-50 px-3 py-2 text-base outline-none focus:border-caramel-500 sm:text-sm"
         />
         <button type="submit" disabled={(!input.trim() && !images.length) || sending} aria-label="Kirim" className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-[#6b4423] text-[#fffaf1] disabled:opacity-50">

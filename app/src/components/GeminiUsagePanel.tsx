@@ -1,6 +1,6 @@
 "use client";
 
-// Pemakaian API Gemini: token, biaya, dan status gratis/berbayar. Dipakai kartu Beranda dan panel chat.
+// Pemakaian API Gemini: token, biaya, dan status gratis/berbayar. Dipakai detail chip header dan panel chat.
 import React, { useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { api } from "@/lib/client";
@@ -29,11 +29,13 @@ export default function GeminiUsagePanel({
   allowBillingChange = false,
   enabled = true,
   refreshKey = 0,
+  onBillingSaved,
 }: {
   variant?: "card" | "fab";
   allowBillingChange?: boolean;
   enabled?: boolean;
   refreshKey?: number;
+  onBillingSaved?: () => void;
 }) {
   const [savedTick, setSavedTick] = useState(0);
   const { usage, failed } = useGeminiUsage(enabled, refreshKey + savedTick);
@@ -56,6 +58,7 @@ export default function GeminiUsagePanel({
       await api("/api/data/gemini-billing", { status: pending });
       setSavedTick((n) => n + 1);
       setPending(null);
+      onBillingSaved?.();
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : "Status belum tersimpan.");
     } finally {

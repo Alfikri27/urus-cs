@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { actualCostIdr, billingLabel, billingStatus, costUnknown, formatIdr, formatSince, formatUsd, type GeminiUsage, type UsageSum } from "./gemini-cost";
+import { actualCostIdr, billingChipLabel, billingLabel, billingStatus, costUnknown, formatIdr, formatSince, formatUsd, type GeminiUsage, type UsageSum } from "./gemini-cost";
 import { isAllowedProxy } from "./server/bridge";
 import { sendUsage, usageRecord, type UsageRecord } from "./server/gemini-usage";
 import { askGemini } from "./server/teach";
@@ -37,6 +37,25 @@ test("status gratis menampilkan biaya sebenarnya Rp0", () => {
   assert.equal(billingStatus(usage), "free");
   assert.equal(actualCostIdr(usage), 0);
   assert.equal(actualCostIdr({ ...usage, billing: { status: "paid" } } as GeminiUsage), 367);
+});
+
+test("chip header ringkas dan tidak menebak gratis sebelum data ada", () => {
+  const usage = (status: string) => ({ billing: { status } }) as GeminiUsage;
+  assert.equal(billingChipLabel(null), "Gemini: memuat");
+  assert.equal(billingChipLabel(null, true), "Gemini: gangguan");
+  assert.equal(billingChipLabel(usage("free")), "Gemini: gratis");
+  assert.equal(billingChipLabel(usage("paid"), true), "Gemini: berbayar");
+  assert.equal(billingChipLabel(usage("unverified")), "Gemini: belum cek");
+});
+
+test("detail Gemini dibuka dari chip header, bukan kartu di badan halaman", () => {
+  const app = readFileSync(new URL("../components/UrusCsApp.tsx", import.meta.url), "utf8");
+  const chip = readFileSync(new URL("../components/GeminiStatusChip.tsx", import.meta.url), "utf8");
+  assert.match(app, /<GeminiStatusChip refreshKey=\{inboxTick\}/);
+  assert.doesNotMatch(app, /GeminiCostCard|GeminiUsagePanel/);
+  assert.match(chip, /createPortal/);
+  assert.match(chip, /allowBillingChange/);
+  assert.match(chip, /Escape/);
 });
 
 test("chat web mencatat setiap respons yang ditagih, termasuk yang tidak bisa dipakai", async () => {

@@ -75,8 +75,6 @@ export function useMobileInboxHeight(ref: RefObject<HTMLElement | null>, active:
     const observer = new ResizeObserver(schedule);
     const el = ref.current;
     if (el?.parentElement) observer.observe(el.parentElement);
-    const gemini = document.querySelector('[data-testid="gemini-cost"]');
-    if (gemini) observer.observe(gemini);
     window.addEventListener("resize", schedule);
     window.visualViewport?.addEventListener("resize", schedule);
     window.visualViewport?.addEventListener("scroll", schedule);

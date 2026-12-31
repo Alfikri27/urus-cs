@@ -12,7 +12,7 @@ import ConfirmModal from "./ConfirmModal";
 import ChatFab from "./ChatFab";
 import FolderSection from "./FolderSection";
 import WhatsAppConnectCard from "./WhatsAppConnectCard";
-import GeminiCostCard from "./GeminiCostCard";
+import GeminiStatusChip from "./GeminiStatusChip";
 import Inbox from "./Inbox";
 import SimpleSettings, { type DashboardSettings, type SettingsForm } from "./SimpleSettings";
 import { useKeepSession } from "@/lib/use-session";
@@ -222,17 +222,18 @@ export default function UrusCsApp() {
       </aside>
 
       <header className="border-b border-cream-200 bg-white lg:pl-56">
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-3">
-          <div className="flex min-w-0 items-center gap-2.5">
+        <div className="mx-auto flex max-w-5xl items-center justify-between gap-2 px-3 py-3 sm:gap-3 sm:px-4">
+          <div className="flex shrink-0 items-center gap-2.5">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src="/logo-urus-cs.svg" alt="" className="h-9 w-9 shrink-0 rounded-xl lg:hidden" />
             <h1 className="text-base font-bold text-cocoa-900">{NAV.find((n) => n.id === tab)?.label}</h1>
           </div>
-          <div className="flex shrink-0 gap-1">
-            <button type="button" onClick={reload} aria-label="Muat ulang" className="rounded-xl p-2.5 text-cocoa-600 hover:bg-cream-100">
+          <div className="flex min-w-0 items-center gap-1">
+            <GeminiStatusChip refreshKey={inboxTick} />
+            <button type="button" onClick={reload} aria-label="Muat ulang" className="shrink-0 rounded-xl p-2.5 text-cocoa-600 hover:bg-cream-100">
               <RefreshCw className="h-4 w-4" />
             </button>
-            <button type="button" onClick={() => void logout()} aria-label="Keluar" className="rounded-xl p-2.5 text-cocoa-600 hover:bg-cream-100">
+            <button type="button" onClick={() => void logout()} aria-label="Keluar" className="shrink-0 rounded-xl p-2.5 text-cocoa-600 hover:bg-cream-100">
               <LogOut className="h-4 w-4" />
             </button>
           </div>
@@ -247,7 +248,6 @@ export default function UrusCsApp() {
         }`}
       >
         <div className={`mx-auto w-full max-w-5xl px-4 ${tab === "tickets" ? "flex min-h-0 flex-1 flex-col gap-2 py-2" : "space-y-4 py-4"}`}>
-          {(tab === "home" || tab === "tickets") && <GeminiCostCard />}
           {data === null && (
             <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-4">
               <p className="text-sm font-bold text-red-800">Data CS Airin tidak terbaca</p>
