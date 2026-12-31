@@ -28,7 +28,9 @@ export interface GeminiPriceChange {
   newCache?: number;
 }
 
-export interface GeminiUsage extends UsageSum {
+type TokenSum = { calls: number; tokens: UsageSum["tokens"] };
+
+export interface GeminiUsageSummary extends UsageSum {
   ok: boolean;
   startedAt: string | null;
   updatedAt: string | null;
@@ -58,7 +60,27 @@ export interface GeminiUsage extends UsageSum {
     changes?: GeminiPriceChange[];
     missingOnPage?: string[];
   };
+  prepaid?: {
+    budgetIdr: number;
+    account: string;
+    since: string;
+    usdIdr: number;
+    calls: number;
+    tokens: UsageSum["tokens"];
+    usedUsd: number;
+    usedIdr: number;
+    unknownPriceCalls: number;
+    usageUrl: string;
+    pricingUrl: string;
+  };
+  deepseek?: TokenSum & {
+    byKind: Array<TokenSum & { kind: string }>;
+    byModel: Array<TokenSum & { model: string }>;
+    today?: TokenSum & { day: string };
+  };
 }
+
+export type GeminiUsage = GeminiUsageSummary;
 
 export const KIND_LABELS = { "wa-reply": "Balasan WhatsApp", "qa-script": "Skrip Q&A", "web-chat": "Chat Gemini web" } as const;
 
@@ -82,6 +104,13 @@ export function formatUsd(value: number): string {
   if (value < 0.0001) return "< $0,0001";
   return `$${number(value, value < 1 ? 4 : 2)}`;
 }
+
+/** Rupiah tanpa desimal; dibulatkan ke atas agar biaya kecil tidak tampil Rp0. */
+export const formatIdrWhole = (value: number) => (value > 0 ? `Rp${number(Math.ceil(value), 0)}` : "Rp0");
+
+/** Perkiraan terpakai prabayar; bila tidak satu pun panggilan punya harga, angkanya belum diketahui. */
+export const prepaidSpend = (prepaid: NonNullable<GeminiUsageSummary["prepaid"]>) =>
+  prepaid.calls > 0 && prepaid.unknownPriceCalls >= prepaid.calls ? "belum diketahui" : `≈ ${formatIdrWhole(prepaid.usedIdr)}`;
 
 /** Semua panggilan tanpa harga = biaya belum diketahui, bukan nol. */
 export const costUnknown = (sum: UsageSum) => sum.calls > 0 && sum.unknownPriceCalls === sum.calls;
@@ -116,6 +145,7 @@ export function billingStatus(usage: GeminiUsage | null): GeminiBillingStatus {
 /** Label ringkas untuk header HP. Sebelum data diterima, jangan menebak gratis. */
 export function billingChipLabel(usage: GeminiUsage | null, failed = false): string {
   if (!usage) return failed ? "Gemini: gangguan" : "Gemini: memuat";
+  if (usage.prepaid) return `Gemini: prabayar ${formatIdrWhole(usage.prepaid.budgetIdr)}, terpakai ${prepaidSpend(usage.prepaid)}`;
   const status = billingStatus(usage);
   if (status === "paid") return "Gemini: berbayar";
   if (status === "unverified") return "Gemini: belum cek";

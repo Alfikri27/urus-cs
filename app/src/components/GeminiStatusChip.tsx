@@ -37,8 +37,9 @@ export default function GeminiStatusChip({ refreshKey = 0 }: { refreshKey?: numb
   }, [open]);
 
   const status = usage ? billingStatus(usage) : null;
-  const tone =
-    status === "free"
+  const tone = usage?.prepaid
+    ? "bg-amber-100 text-amber-950"
+    : status === "free"
       ? "bg-[#dcfce7] text-[#166534]"
       : status === "paid"
         ? "bg-amber-100 text-amber-950"
@@ -92,7 +93,7 @@ export default function GeminiStatusChip({ refreshKey = 0 }: { refreshKey?: numb
                   refreshKey={refreshKey}
                   onBillingSaved={() => setSavedTick((n) => n + 1)}
                 />
-                <DeepSeekPanel balance={deepSeek.balance} failed={deepSeek.failed} />
+                <DeepSeekPanel balance={deepSeek.balance} failed={deepSeek.failed} usage={usage?.deepseek ?? null} />
               </div>
             </div>
           </div>,

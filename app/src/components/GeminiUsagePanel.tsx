@@ -13,9 +13,11 @@ import {
   equivalentIdr,
   formatCount,
   formatIdr,
+  formatIdrWhole,
   formatSince,
   formatUsd,
   KIND_LABELS,
+  prepaidSpend,
   type GeminiBillingStatus,
   type UsageSum,
 } from "@/lib/gemini-cost";
@@ -47,6 +49,8 @@ export default function GeminiUsagePanel({
   const id = fab ? "chat-gemini" : "gemini";
 
   const status = billingStatus(usage);
+  // Key prabayar: status gratis/berbayar lama tidak berlaku, jadi tidak ditampilkan.
+  const prepaid = usage?.prepaid;
   const actual = usage ? actualCostIdr(usage) : 0;
   const estimate = usage ? equivalentIdr(usage) : 0;
 
@@ -66,9 +70,10 @@ export default function GeminiUsagePanel({
     }
   }
 
-  const billingText = usage ? billingLabel(status) : "API Gemini: memuat status";
+  const billingText = prepaid ? `Prabayar ${formatIdrWhole(prepaid.budgetIdr)}` : usage ? billingLabel(status) : "API Gemini: memuat status";
   const pillTone =
     !usage ? "bg-cream-200 text-cocoa-800"
+      : prepaid ? "bg-amber-100 text-amber-950"
       : status === "free" ? "bg-[#dcfce7] text-[#166534]"
         : status === "paid" ? "bg-amber-100 text-amber-950"
           : "bg-cream-200 text-cocoa-800";
@@ -109,41 +114,65 @@ export default function GeminiUsagePanel({
         </p>
       ) : (
         <>
-          <dl className={fab ? "mt-2 grid grid-cols-1 gap-1.5 min-[360px]:grid-cols-3" : "grid grid-cols-3 gap-3"}>
-            <div className="min-w-0">
-              <dt className="text-[11px] text-cocoa-600">Token terpakai</dt>
-              <dd className={`break-words font-bold text-cocoa-900 ${fab ? "text-lg" : "text-base"}`} data-testid={`${id}-tokens`}>
-                {formatCount(usage.tokens.total)}
-              </dd>
+          {prepaid ? (
+            <div className={`space-y-1 text-xs text-cocoa-700 ${fab ? "mt-1" : ""}`} data-testid={`${id}-prepaid`}>
+              <p className="break-words">Akun: {prepaid.account}</p>
+              <p className="break-words text-base font-bold text-cocoa-900">Perkiraan terpakai: {prepaidSpend(prepaid)}</p>
+              <p className="break-words">
+                Sejak key baru aktif ({formatSince(prepaid.since)}): {formatCount(prepaid.calls)} panggilan, {formatCount(prepaid.tokens.total)} token.
+              </p>
+              <p className="break-words text-cocoa-600">
+                Ini perkiraan dari token tercatat × harga resmi Gemini per token, kurs tetap 1 USD = {formatIdr(prepaid.usdIdr)}.
+              </p>
+              {prepaid.unknownPriceCalls > 0 && (
+                <p className="break-words text-amber-950">
+                  {formatCount(prepaid.unknownPriceCalls)} panggilan memakai model tanpa harga yang diketahui: hanya dihitung tokennya, tidak masuk biaya.
+                </p>
+              )}
+              <a href="https://aistudio.google.com/usage" target="_blank" rel="noopener noreferrer" className="inline-block py-1 font-semibold text-cocoa-900 underline">
+                Cek angka pasti di AI Studio ↗
+              </a>
             </div>
-            <div className="min-w-0">
-              <dt className="text-[11px] text-cocoa-600">Biaya</dt>
-              <dd className={`break-words font-bold text-cocoa-900 ${fab ? "text-lg" : "text-base"}`} data-testid={`${id}-cost-idr`}>
-                {status === "free" ? "Rp0" : money(usage, actual)}
-              </dd>
-            </div>
-            <div className="min-w-0">
-              <dt className="text-[11px] text-cocoa-600">Status</dt>
-              <dd className={`break-words font-bold text-cocoa-900 ${fab ? "text-sm font-semibold" : "text-base"}`}>{billingLabel(status).replace("API Gemini: ", "")}</dd>
-            </div>
-          </dl>
+          ) : (
+            <>
+            <dl className={fab ? "mt-2 grid grid-cols-1 gap-1.5 min-[360px]:grid-cols-3" : "grid grid-cols-3 gap-3"}>
+              <div className="min-w-0">
+                <dt className="text-[11px] text-cocoa-600">Token terpakai</dt>
+                <dd className={`break-words font-bold text-cocoa-900 ${fab ? "text-lg" : "text-base"}`} data-testid={`${id}-tokens`}>
+                  {formatCount(usage.tokens.total)}
+                </dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-[11px] text-cocoa-600">Biaya</dt>
+                <dd className={`break-words font-bold text-cocoa-900 ${fab ? "text-lg" : "text-base"}`} data-testid={`${id}-cost-idr`}>
+                  {status === "free" ? "Rp0" : money(usage, actual)}
+                </dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-[11px] text-cocoa-600">Status</dt>
+                <dd className={`break-words font-bold text-cocoa-900 ${fab ? "text-sm font-semibold" : "text-base"}`}>{billingLabel(status).replace("API Gemini: ", "")}</dd>
+              </div>
+            </dl>
 
-          {status === "free" && !costUnknown(usage) && (
-            <p className={`${fab ? "mt-1 text-xs text-cocoa-600" : "text-xs text-cocoa-800"} break-words`} data-testid={`${id}-estimate`}>
-              Setara tarif berbayar (hanya perkiraan):{" "}
-              <span className="whitespace-nowrap">
-                {formatIdr(estimate)}
-                {estimate > 0 ? ` · ${formatUsd(usage.equivalentUsd ?? usage.costUsd)}` : ""}
-              </span>
-            </p>
-          )}
-          {status === "unverified" && !costUnknown(usage) && (
-            <p className={`${fab ? "mt-1" : ""} break-words text-xs text-cocoa-600`} data-testid={`${id}-estimate`}>
-              Perkiraan menurut tarif berbayar: {formatIdr(estimate)}. Status paket belum diverifikasi, jadi ini bukan tagihan pasti.
-            </p>
-          )}
-          {status === "paid" && !costUnknown(usage) && (
-            <p className={`${fab ? "mt-1" : ""} text-xs text-cocoa-600`}>{formatUsd(usage.costUsd)}</p>
+            {status === "free" && !costUnknown(usage) && (
+              <p className={`${fab ? "mt-1 text-xs text-cocoa-600" : "text-xs text-cocoa-800"} break-words`} data-testid={`${id}-estimate`}>
+                Setara tarif berbayar (hanya perkiraan):{" "}
+                <span className="whitespace-nowrap">
+                  {formatIdr(estimate)}
+                  {estimate > 0 ? ` · ${formatUsd(usage.equivalentUsd ?? usage.costUsd)}` : ""}
+                </span>
+              </p>
+            )}
+            {status === "unverified" && !costUnknown(usage) && (
+              <p className={`${fab ? "mt-1" : ""} break-words text-xs text-cocoa-600`} data-testid={`${id}-estimate`}>
+                Perkiraan menurut tarif berbayar: {formatIdr(estimate)}. Status paket belum diverifikasi, jadi ini bukan tagihan pasti.
+              </p>
+            )}
+            {status === "paid" && !costUnknown(usage) && (
+              <p className={`${fab ? "mt-1" : ""} text-xs text-cocoa-600`}>{formatUsd(usage.costUsd)}</p>
+            )}
+
+            </>
           )}
 
           {fab ? (
@@ -173,7 +202,7 @@ export default function GeminiUsagePanel({
               </div>
             </>
           )}
-          {usage.unknownPriceCalls > 0 && (
+          {!prepaid && usage.unknownPriceCalls > 0 && (
             <p className="mt-1 break-words text-xs text-amber-950">
               {formatCount(usage.unknownPriceCalls)} panggilan memakai model yang harganya belum diketahui, belum masuk hitungan.
             </p>
@@ -215,14 +244,15 @@ export default function GeminiUsagePanel({
               </p>
               {usage.today && (
                 <p className="break-words">
-                  Hari ini ({usage.today.day}): {formatCount(usage.today.tokens.total)} token, {formatCount(usage.today.calls)} panggilan, biaya{" "}
-                  {status === "free" ? "Rp0" : money(usage.today, usage.today.costIdr)}
-                  {status !== "paid" && !costUnknown(usage.today) ? `, setara tarif berbayar ${formatIdr(equivalentIdr(usage.today))} (hanya perkiraan)` : ""}.
+                  Hari ini ({usage.today.day}): {formatCount(usage.today.tokens.total)} token, {formatCount(usage.today.calls)} panggilan
+                  {prepaid ? "" : `, biaya ${status === "free" ? "Rp0" : money(usage.today, usage.today.costIdr)}`}
+                  {!prepaid && status !== "paid" && !costUnknown(usage.today) ? `, setara tarif berbayar ${formatIdr(equivalentIdr(usage.today))} (hanya perkiraan)` : ""}.
                 </p>
               )}
               <p className="break-words">
-                Total: {formatCount(usage.tokens.total)} token, {formatCount(usage.calls)} panggilan, biaya {status === "free" ? "Rp0" : money(usage, actual)}
-                {status !== "paid" && !costUnknown(usage) ? `, setara tarif berbayar ${formatIdr(estimate)} (hanya perkiraan)` : ""}.
+                Total: {formatCount(usage.tokens.total)} token, {formatCount(usage.calls)} panggilan
+                {prepaid ? "" : `, biaya ${status === "free" ? "Rp0" : money(usage, actual)}`}
+                {!prepaid && status !== "paid" && !costUnknown(usage) ? `, setara tarif berbayar ${formatIdr(estimate)} (hanya perkiraan)` : ""}.
               </p>
               <div>
                 <p className="font-semibold text-cocoa-800">Model</p>
@@ -248,7 +278,7 @@ export default function GeminiUsagePanel({
                         </span>
                       </span>
                       <span className="shrink-0 font-semibold text-cocoa-900">
-                        {status === "free" ? "Rp0" : money(row, row.costIdr)}
+                        {prepaid ? "" : status === "free" ? "Rp0" : money(row, row.costIdr)}
                       </span>
                     </li>
                   ))}
@@ -284,33 +314,37 @@ export default function GeminiUsagePanel({
                   </ul>
                 )}
               </div>
-              <p className="break-words">
-                Status terakhir diverifikasi: {usage.billing?.verifiedAt ? formatSince(usage.billing.verifiedAt) : "28 Des 2026 13.25 WIB"}.{" "}
-                {usage.billing?.verificationNote || "28 Des 2026, Google AI Studio: Free tier akun sabaksentrals."}
-              </p>
-              <p className="break-words text-cocoa-600">
-                API generate Gemini tidak melaporkan andal apakah paket gratis atau berbayar. Status diubah hanya oleh pemilik.
-              </p>
-              {allowBillingChange && (
-                <div>
-                  <p className="font-semibold text-cocoa-800">Ubah status paket</p>
-                  <div className="mt-1 flex flex-wrap gap-1.5">
-                    {BILLING_CHOICES.map((choice) => (
-                      <button
-                        key={choice.status}
-                        type="button"
-                        data-testid={`${id}-billing-${choice.status}`}
-                        onClick={() => setPending(choice.status)}
-                        className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
-                          status === choice.status ? "border-cocoa-600 bg-cocoa-600 text-white" : "border-cream-200 bg-white text-cocoa-800"
-                        }`}
-                      >
-                        {choice.label}
-                      </button>
-                    ))}
-                  </div>
-                  {saveError && <p className="mt-1 break-words text-red-800">{saveError}</p>}
-                </div>
+              {!prepaid && (
+                <>
+                  <p className="break-words">
+                    Status terakhir diverifikasi: {usage.billing?.verifiedAt ? formatSince(usage.billing.verifiedAt) : "28 Des 2026 13.25 WIB"}.{" "}
+                    {usage.billing?.verificationNote || "28 Des 2026, Google AI Studio: Free tier akun sabaksentrals."}
+                  </p>
+                  <p className="break-words text-cocoa-600">
+                    API generate Gemini tidak melaporkan andal apakah paket gratis atau berbayar. Status diubah hanya oleh pemilik.
+                  </p>
+                  {allowBillingChange && (
+                    <div>
+                      <p className="font-semibold text-cocoa-800">Ubah status paket</p>
+                      <div className="mt-1 flex flex-wrap gap-1.5">
+                        {BILLING_CHOICES.map((choice) => (
+                          <button
+                            key={choice.status}
+                            type="button"
+                            data-testid={`${id}-billing-${choice.status}`}
+                            onClick={() => setPending(choice.status)}
+                            className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
+                              status === choice.status ? "border-cocoa-600 bg-cocoa-600 text-white" : "border-cream-200 bg-white text-cocoa-800"
+                            }`}
+                          >
+                            {choice.label}
+                          </button>
+                        ))}
+                      </div>
+                      {saveError && <p className="mt-1 break-words text-red-800">{saveError}</p>}
+                    </div>
+                  )}
+                </>
               )}
               <p className="break-words text-cocoa-600">
                 Jawaban dari skrip tersimpan tidak memakai token Gemini. Angka tetap ada setelah halaman dimuat ulang.

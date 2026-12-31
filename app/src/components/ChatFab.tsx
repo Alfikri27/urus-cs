@@ -1,10 +1,11 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { Camera, ImagePlus, Send, Sparkles, X } from "lucide-react";
+import { Camera, FileText, ImagePlus, Send, Sparkles, X } from "lucide-react";
 import { api, apiStream, ApiError } from "@/lib/client";
 import type { Category, ConfirmRequest } from "@/lib/types";
 import { compressImage, type PickedImage } from "@/lib/compress-image";
+import { FILE_ACCEPT, readAttachment, type PickedFile } from "@/lib/attachments";
 import { useViewportStyle } from "@/lib/use-viewport";
 import GeminiUsagePanel from "./GeminiUsagePanel";
 
@@ -47,6 +48,7 @@ interface Message {
   role: "user" | "assistant";
   text: string;
   previews?: string[];
+  files?: string[];
   failures?: Array<{ url: string; reason: string }>;
   notes?: string[];
   draft?: Draft | null;
@@ -73,7 +75,7 @@ interface ChatResponse {
 const WELCOME: Message = {
   id: 0,
   role: "assistant",
-  text: "Kirim bahan untuk dipelajari CS: teks, link, tangkapan layar, atau foto. Saya rangkum dulu, lalu Anda pilih simpan atau batal.",
+  text: "Kirim bahan untuk dipelajari CS: teks, link, tangkapan layar, foto, PDF, atau file teks/audio. Saya rangkum dulu, lalu Anda pilih simpan atau batal.",
 };
 
 export default function ChatFab({
@@ -88,7 +90,7 @@ export default function ChatFab({
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [stage, setStage] = useState("");
-  const [images, setImages] = useState<PickedImage[]>([]);
+  const [images, setImages] = useState<Array<PickedImage | PickedFile>>([]);
   const [imageError, setImageError] = useState("");
   const [dragging, setDragging] = useState(false);
   const [usageRefresh, setUsageRefresh] = useState(0);
@@ -110,15 +112,16 @@ export default function ChatFab({
     };
   }, [open]);
 
-  async function addImages(files: Iterable<File>) {
-    const picked = [...files].filter((f) => f.type.startsWith("image/"));
+  async function addFiles(files: Iterable<File>) {
+    const picked = [...files];
     if (!picked.length) return;
-    setImageError(images.length + picked.length > MAX_IMAGES ? `Maksimal ${MAX_IMAGES} gambar sekali kirim.` : "");
+    setImageError(images.length + picked.length > MAX_IMAGES ? `Maksimal ${MAX_IMAGES} lampiran sekali kirim.` : "");
     try {
-      const next = await Promise.all(picked.slice(0, MAX_IMAGES).map(compressImage));
+      // Hanya gambar yang dikompres; file lain dikirim utuh.
+      const next = await Promise.all(picked.slice(0, MAX_IMAGES).map((f) => (f.type.startsWith("image/") ? compressImage(f) : readAttachment(f))));
       setImages((all) => [...all, ...next].slice(0, MAX_IMAGES));
     } catch (err) {
-      setImageError(err instanceof Error ? err.message : "Gambar gagal diproses.");
+      setImageError(err instanceof Error ? err.message : "Lampiran gagal diproses.");
     }
   }
 
@@ -132,7 +135,9 @@ export default function ChatFab({
     if ((!text && !attached.length) || sending) return;
     const pending = [...messages].reverse().find((m) => m.draft && !m.status);
     const history = messages.slice(1).slice(-8).map((m) => ({ role: m.role, text: m.text }));
-    add({ role: "user", text: text || `${attached.length} gambar`, previews: attached.map((i) => i.preview) });
+    const previews = attached.flatMap((i) => (i.preview ? [i.preview] : []));
+    const files = attached.flatMap((i) => ("name" in i ? [i.name] : []));
+    add({ role: "user", text: text || `${attached.length} ${files.length ? "lampiran" : "gambar"}`, previews, files });
     setInput("");
     setImages([]);
     setImageError("");
@@ -143,7 +148,7 @@ export default function ChatFab({
     try {
       const data = await apiStream<ChatResponse>(
         "/api/chat",
-        { message: text, history, draft, linkLog, images: attached.map(({ mimeType, data: base64 }) => ({ mimeType, data: base64 })) },
+        { message: text, history, draft, linkLog, images: attached.map((i) => ({ mimeType: i.mimeType, data: i.data, ...("name" in i ? { name: i.name } : {}) })) },
         setStage
       );
       // Draf baru menggantikan draf lama yang belum disimpan.
@@ -236,9 +241,9 @@ export default function ChatFab({
       style={viewport}
       onPaste={(e) => {
         const files = [...e.clipboardData.files];
-        if (files.some((f) => f.type.startsWith("image/"))) {
+        if (files.length) {
           e.preventDefault();
-          void addImages(files);
+          void addFiles(files);
         }
       }}
       onDragOver={(e) => {
@@ -252,7 +257,7 @@ export default function ChatFab({
       onDrop={(e) => {
         e.preventDefault();
         setDragging(false);
-        void addImages([...e.dataTransfer.files]);
+        void addFiles([...e.dataTransfer.files]);
       }}
       className="fixed inset-0 z-40 flex h-dvh flex-col bg-cream-50 sm:inset-auto sm:right-6 sm:bottom-6 sm:h-[min(640px,calc(100dvh-48px))] sm:w-[420px] sm:rounded-2xl sm:border sm:border-cream-200 sm:shadow-2xl"
     >
@@ -280,6 +285,12 @@ export default function ChatFab({
                   ))}
                 </div>
               )}
+              {m.files?.map((name, i) => (
+                <p key={i} className="mb-1.5 flex items-center gap-1.5 text-xs">
+                  <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="min-w-0 break-all">{name}</span>
+                </p>
+              ))}
               <p className="whitespace-pre-wrap break-words">{m.text}</p>
               {m.failures?.map((f) => (
                 <p key={f.url} className="mt-2 rounded-lg bg-red-50 p-2 text-xs break-all text-red-800">
@@ -381,7 +392,7 @@ export default function ChatFab({
         ))}
         {sending && (
           <p role="status" data-testid="chat-progress" className="animate-pulse text-xs font-semibold text-cocoa-600">
-            {stage === "reading" ? "Membaca link..." : stage === "image" ? "Membaca gambar..." : stage === "summarizing" ? "Merangkum..." : "Memproses..."}
+            {stage === "reading" ? "Membaca link..." : stage === "image" ? "Membaca lampiran..." : stage === "summarizing" ? "Merangkum..." : "Memproses..."}
           </p>
         )}
         <div ref={endRef} />
@@ -394,18 +405,25 @@ export default function ChatFab({
         }}
         className="shrink-0 border-t border-cream-200 bg-white p-2 pb-[calc(8px+env(safe-area-inset-bottom,0px))] sm:rounded-b-2xl sm:p-3"
       >
-        {dragging && <p className="mb-2 rounded-xl border-2 border-dashed border-caramel-500 p-3 text-center text-xs font-semibold">Lepas gambar di sini</p>}
+        {dragging && <p className="mb-2 rounded-xl border-2 border-dashed border-caramel-500 p-3 text-center text-xs font-semibold">Lepas gambar atau file di sini</p>}
         {imageError && <p role="alert" className="mb-2 text-xs text-red-700">{imageError}</p>}
         {images.length > 0 && (
           <div className="mb-2 flex flex-wrap gap-2" data-testid="image-preview">
             {images.map((image, i) => (
               <span key={i} className="relative">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={image.preview} alt={`Pratinjau ${i + 1}`} className="h-16 w-16 rounded-lg border border-cream-200 object-cover" />
+                {"name" in image ? (
+                  <span title={image.name} className="flex h-16 max-w-44 items-center gap-1.5 rounded-lg border border-cream-200 bg-cream-50 px-2.5 text-xs">
+                    <FileText className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{image.name}</span>
+                  </span>
+                ) : (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={image.preview} alt={`Pratinjau ${i + 1}`} className="h-16 w-16 rounded-lg border border-cream-200 object-cover" />
+                )}
                 <button
                   type="button"
                   onClick={() => setImages((all) => all.filter((_, n) => n !== i))}
-                  aria-label={`Buang gambar ${i + 1}`}
+                  aria-label={`Buang lampiran ${i + 1}`}
                   className="absolute -top-1.5 -right-1.5 grid h-6 w-6 place-items-center rounded-full bg-cocoa-800 text-white"
                 >
                   <X className="h-3.5 w-3.5" />
@@ -423,14 +441,14 @@ export default function ChatFab({
             {source === "camera" ? <Camera className="h-5 w-5" aria-hidden="true" /> : <ImagePlus className="h-5 w-5" aria-hidden="true" />}
             <input
               type="file"
-              accept="image/*"
+              accept={source === "camera" ? "image/*" : FILE_ACCEPT}
               {...(source === "camera" ? { capture: "environment" as const } : { multiple: true })}
-              aria-label={source === "camera" ? "Ambil foto" : "Pilih gambar"}
+              aria-label={source === "camera" ? "Ambil foto" : "Pilih gambar atau file"}
               className="sr-only"
               onChange={(e) => {
                 const files = [...(e.target.files || [])];
                 e.target.value = "";
-                void addImages(files);
+                void addFiles(files);
               }}
             />
           </label>
@@ -445,7 +463,7 @@ export default function ChatFab({
               void send();
             }
           }}
-          placeholder="Info, link, gambar..."
+          placeholder="Info, link, file..."
           aria-label="Pesan untuk Asisten"
           className="min-w-0 flex-1 resize-none rounded-xl border border-cream-200 bg-cream-50 px-3 py-2 text-base outline-none focus:border-caramel-500 sm:text-sm"
         />

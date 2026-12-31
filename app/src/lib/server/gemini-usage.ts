@@ -15,9 +15,29 @@ export interface UsageRecord {
 
 export type OnUsage = (record: UsageRecord) => void;
 
-/** Angka asli dari respons Gemini. Tanpa usageMetadata tidak ada yang dicatat. */
+// Format usage OpenAI/DeepSeek dipetakan ke nama field Gemini.
+function fromOpenAi(usage: unknown): Record<string, unknown> | undefined {
+  const u = usage as
+    | (Record<string, unknown> & {
+        prompt_tokens_details?: { cached_tokens?: unknown };
+        completion_tokens_details?: { reasoning_tokens?: unknown };
+      })
+    | undefined;
+  if (!u || !Number.isInteger(u.prompt_tokens)) return undefined;
+  const cached = u.prompt_cache_hit_tokens ?? u.prompt_tokens_details?.cached_tokens ?? u.cached_tokens;
+  return {
+    promptTokenCount: u.prompt_tokens,
+    candidatesTokenCount: u.completion_tokens,
+    thoughtsTokenCount: u.completion_tokens_details?.reasoning_tokens ?? u.reasoning_tokens,
+    cachedContentTokenCount: Number.isInteger(cached) ? Math.min(cached as number, u.prompt_tokens as number) : 0,
+    totalTokenCount: u.total_tokens,
+  };
+}
+
+/** Angka asli dari respons Gemini atau DeepSeek. Tanpa data pemakaian tidak ada yang dicatat. */
 export function usageRecord(response: unknown, model: string): UsageRecord | null {
-  const u = (response as { usageMetadata?: Record<string, unknown> } | null)?.usageMetadata;
+  const r = response as { usageMetadata?: Record<string, unknown>; usage?: unknown } | null;
+  const u = r?.usageMetadata ?? fromOpenAi(r?.usage);
   if (!u || !Number.isInteger(u.promptTokenCount)) return null;
   // Gemini tidak mengirim field bernilai 0.
   const count = (key: string) => (Number.isInteger(u[key]) ? (u[key] as number) : 0);

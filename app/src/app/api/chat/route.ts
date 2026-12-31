@@ -1,9 +1,9 @@
-// Chat pemilik: baca link (server-side), rangkum dengan Gemini, hasilkan DRAF. Tidak menyimpan.
+// Chat pemilik: baca link (server-side), rangkum dengan DeepSeek/Gemini, hasilkan DRAF. Tidak menyimpan.
 import { after } from "next/server";
 import { json, requireOwner } from "@/lib/server/guard";
 import { sendUsage, type OnUsage } from "@/lib/server/gemini-usage";
 import { readSource, type SourceResult } from "@/lib/server/read-source";
-import { extractLinks, fallbackSummary, geminiKey, guessProduct, isMaterial, teach, type Draft, type LinkResult, type TeachInput } from "@/lib/server/teach";
+import { deepseekKey, extractLinks, fallbackSummary, geminiKey, guessProduct, isMaterial, teach, type Draft, type LinkResult, type TeachInput } from "@/lib/server/teach";
 import { bridgeFetch } from "@/lib/server/bridge";
 import { parseImages, type ChatImage } from "@/lib/server/images";
 import type { Category } from "@/lib/types";
@@ -94,9 +94,9 @@ async function run(
   else if (isMaterial(ownText, sources)) stage("summarizing");
   const key = geminiKey();
   if (!key && images.length) {
-    return { status: 503, data: { ok: false, error: "Gambar hanya bisa dibaca Gemini, tetapi GEMINI_API_KEY belum diisi di server web." } };
+    return { status: 503, data: { ok: false, error: "Lampiran hanya bisa dibaca Gemini, tetapi GEMINI_API_KEY belum diisi di server web." } };
   }
-  if (!key) {
+  if (!key && !deepseekKey()) {
     const draftNoAi = isMaterial(ownText, sources)
       ? guessProduct(
           { title: sources[0]?.title || ownText.slice(0, 60), summary: fallbackSummary(ownText, sources), productId: null, sources: sources.map((s) => s.url) },
@@ -128,7 +128,7 @@ export async function POST(req: Request) {
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   const message = String(body?.message || "").trim();
   const images = parseImages(body?.images);
-  if (!images) return json({ ok: false, error: "Gambar tidak sah: maksimal 3 gambar JPG/PNG/WebP, masing-masing di bawah 1 MB." }, 400);
+  if (!images) return json({ ok: false, error: "Lampiran tidak sah: maks 3 file: JPG/PNG/WebP <1 MB, PDF <5 MB, TXT/CSV <512 KB, audio <4 MB." }, 400);
   if (!message && !images.length) return json({ ok: false, error: "Pesan kosong." }, 400);
   if (message.length > 20_000) return json({ ok: false, error: "Teks terlalu panjang (maks 20.000 karakter)." }, 413);
 

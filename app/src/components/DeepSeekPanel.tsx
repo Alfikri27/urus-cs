@@ -1,11 +1,21 @@
 "use client";
 
-// Saldo DeepSeek di detail chip header. Aplikasi belum mencatat pemakaian DeepSeek per fitur.
+// Saldo dan pemakaian tercatat DeepSeek di detail chip header.
 import React from "react";
 import { formatBalance, type DeepSeekBalance } from "@/lib/deepseek-balance";
-import { formatSince } from "@/lib/gemini-cost";
+import { formatCount, formatSince, type GeminiUsageSummary } from "@/lib/gemini-cost";
 
-export default function DeepSeekPanel({ balance, failed }: { balance: DeepSeekBalance | null; failed: boolean }) {
+const FEATURES: Record<string, string> = { "wa-reply": "Balasan WA", "qa-script": "Skrip Q&A", "web-chat": "Tanya Asisten" };
+
+export default function DeepSeekPanel({
+  balance,
+  failed,
+  usage,
+}: {
+  balance: DeepSeekBalance | null;
+  failed: boolean;
+  usage?: GeminiUsageSummary["deepseek"] | null;
+}) {
   return (
     <section className="flex shrink-0 flex-col gap-2 rounded-2xl border border-cream-200 bg-cream-100 px-4 py-3" data-testid="deepseek-panel">
       <h2 className="text-sm font-bold text-cocoa-900">Saldo API DeepSeek</h2>
@@ -36,8 +46,29 @@ export default function DeepSeekPanel({ balance, failed }: { balance: DeepSeekBa
         </>
       )}
       <div className="border-t border-cream-200 pt-2 text-xs">
-        <p className="font-semibold text-cocoa-800">Pemakaian per fitur</p>
-        <p className="mt-1 text-cocoa-600">belum ada data</p>
+        <p className="font-semibold text-cocoa-800">Pemakaian tercatat</p>
+        {!usage || usage.calls === 0 ? (
+          <p className="mt-1 text-cocoa-600">belum ada data</p>
+        ) : (
+          <div className="mt-1 space-y-1 text-cocoa-600" data-testid="deepseek-usage">
+            <p className="break-words font-semibold text-cocoa-900">
+              {formatCount(usage.calls)} panggilan · {formatCount(usage.tokens.total)} token
+            </p>
+            {usage.today && (
+              <p className="break-words">
+                Hari ini ({usage.today.day}): {formatCount(usage.today.calls)} panggilan · {formatCount(usage.today.tokens.total)} token
+              </p>
+            )}
+            <p className="pt-1 font-semibold text-cocoa-800">Per fitur</p>
+            <ul className="space-y-1">
+              {usage.byKind.map((row) => (
+                <li key={row.kind} className="break-words">
+                  {FEATURES[row.kind] || row.kind}: {formatCount(row.calls)} panggilan · {formatCount(row.tokens.total)} token
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
     </section>
   );
